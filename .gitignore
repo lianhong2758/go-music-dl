@@ -21,12 +21,10 @@ winres/desktop_go.winres.json
 *.apk
 *.idsig
 extra-release-assets/
-desktop_app/ffmpeg/android/
 __debug_bin*
 *.keystore
 *.keystore.base64
 .env
-.tmp-gogio-internal/
 build_log.txt
 .reasonix/
 test_import.txt

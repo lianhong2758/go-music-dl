@@ -3285,15 +3285,6 @@ async function navigateTo(url, options = {}) {
     if (error && error.name === "AbortError") {
       return false;
     }
-    // WebView 可能不把 console 输出到 logcat，SPA 回退时把错误经桥接回传，
-    // 便于在壳层日志里定位是哪一步在安卓端失败。
-    try {
-      if (globalThis.callback && typeof globalThis.callback.musicDlAppState === "function") {
-        globalThis.callback.musicDlAppState(
-          "spa_error:" + (error && error.message ? error.message : String(error))
-        );
-      }
-    } catch (_) {}
     window.location.href = targetURL.toString();
     return false;
   } finally {
@@ -7037,29 +7028,7 @@ function proxiedGithubURL(rawURL, proxyURL, enabled) {
   return `${(proxyURL || "").replace(/\/$/, "")}/${rawURL}`;
 }
 
-function desktopExternalOpenCallback() {
-  try {
-    if (
-      typeof globalThis !== "undefined" &&
-      globalThis.callback &&
-      typeof globalThis.callback.musicDlOpenDownload === "function"
-    ) {
-      return globalThis.callback.musicDlOpenDownload;
-    }
-  } catch (_) {}
-  return null;
-}
-
 function openClientExternalURL(url, popup = null) {
-  const callback = desktopExternalOpenCallback();
-  if (callback) {
-    callback(url);
-    if (popup && !popup.closed) {
-      popup.close();
-    }
-    return true;
-  }
-
   if (popup && !popup.closed) {
     try {
       popup.opener = null;
@@ -7082,8 +7051,7 @@ async function openLatestUpdatePage(target = "download") {
   const repoURL = webSettings.updateRepoUrl || DEFAULT_UPDATE_REPO_URL;
   const proxyEnabled = !!webSettings.githubProxyEnabled;
   const proxyURL = webSettings.githubProxyUrl || DEFAULT_GITHUB_PROXY_URL;
-  const callback = desktopExternalOpenCallback();
-  const popup = callback ? null : window.open("about:blank", "_blank");
+  const popup = window.open("about:blank", "_blank");
 
   let downloadURL = modal?.dataset.rawDownloadUrl || "";
   let releaseURL = modal?.dataset.releaseUrl || "";

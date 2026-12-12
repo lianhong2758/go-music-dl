@@ -19,9 +19,11 @@ if (-not (Test-Path $ApkPath)) {
 $apkFull = [IO.Path]::GetFullPath($ApkPath)
 $zip = [IO.Compression.ZipFile]::OpenRead($apkFull)
 try {
-$expandedAbis = @($Abis | ForEach-Object { $_ -split "," } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
-
-foreach ($abi in $expandedAbis) {
+    $expandedAbis = @($Abis | ForEach-Object { $_ -split "," } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    foreach ($abi in $expandedAbis) {
+        if ($null -eq $zip.GetEntry("lib/$abi/libmusicdl.so")) {
+            throw "$apkFull is missing the Go backend for $abi"
+        }
         foreach ($tool in @("ffmpeg", "ffprobe")) {
             $assetEntryName = "assets/ffmpeg/$abi/$tool"
             if ($null -ne $zip.GetEntry($assetEntryName)) {
