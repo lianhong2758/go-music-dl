@@ -8153,9 +8153,7 @@ const KaraokeLyrics = (() => {
   let container = null;
   let body = null;
   let currentKey = "";
-  let groups = [];
-  let activeIndex = -1;
-  let visible = false;
+  let timeline = null;
   let animationFrame = 0;
 
   function getProgress(ms, start, end) {
@@ -8200,22 +8198,26 @@ const KaraokeLyrics = (() => {
     }
   }
 
+  function canRender() {
+    return timeline && !document.hidden && !document.body.classList.contains("vg-open") &&
+      !container.parentElement?.classList.contains("aplayer-lrc-hide");
+  }
+
   function animationTick() {
     animationFrame = 0;
-    update();
-    if (visible && ap?.audio && !ap.audio.paused) {
+    if (!canRender()) return;
+    timeline(Math.max(0, ap.audio.currentTime * 1000));
+    if (!ap.audio.paused && ap.audio.readyState >= 2) {
       animationFrame = requestAnimationFrame(animationTick);
     }
   }
 
-  function startLoop() {
-    if (animationFrame || !visible || !ap?.audio) return;
-    if (ap.audio.paused) {
-      update();
-      return;
-    }
-    animationFrame = requestAnimationFrame(animationTick);
+  function refresh() {
+    stopLoop();
+    if (canRender() && ap?.audio) animationTick();
   }
+
+  document.addEventListener("visibilitychange", refresh);
 
   function timeToMs(parts) {
     const minute = Number(parts[1]) || 0;
@@ -8383,23 +8385,62 @@ const KaraokeLyrics = (() => {
     ].join("");
   }
 
-  function show(nextGroups) {
+  // Floating lyrics and the detail view share the same timeline. Look up a
+  // line only when leaving the current interval, including backwards seeks.
+  function createTimeline(groups, selectLine, selector) {
+    let index = -1, words = [], lastTime = -1;
+    return (ms) => {
+      if (ms === lastTime) return;
+      lastTime = ms;
+      if ((index >= 0 && ms < groups[index].start) ||
+          (index + 1 < groups.length && ms >= groups[index + 1].start)) {
+        let lo = 0, hi = groups.length;
+        while (lo < hi) {
+          const mid = (lo + hi) >>> 1;
+          if (groups[mid].start <= ms) lo = mid + 1;
+          else hi = mid;
+        }
+        const previous = index;
+        index = lo - 1;
+        const line = selectLine(index, previous);
+        words = line && selector ? Array.from(line.querySelectorAll(selector), node => ({
+          node, start: Number(node.dataset.start), end: Number(node.dataset.end), progress: -1,
+        })) : [];
+      }
+      for (const word of words) {
+        const progress = getProgress(ms, word.start, word.end);
+        if (progress === word.progress) continue;
+        // Extend the completed fill past the glyph's outline.
+        word.node.style.setProperty("--karaoke-progress",
+          progress === 1 ? "calc(100% + 8px)" : `${(progress * 100).toFixed(3)}%`);
+        const active = progress > 0 && progress < 1;
+        if (word.progress < 0 || active !== (word.progress > 0 && word.progress < 1)) {
+          word.node.classList.toggle("is-active", active);
+        }
+        word.progress = progress;
+      }
+    };
+  }
+
+  function show(groups) {
     ensureContainer();
-    groups = nextGroups || [];
-    activeIndex = -1;
-    body.innerHTML = groups.map(renderGroup).join("");
-    visible = groups.length > 0;
-    container.hidden = !visible;
-    document.body.classList.toggle("karaoke-lyrics-active", visible);
-    startLoop();
+    // Only one floating line is visible. Don't build a DOM tree for the song.
+    timeline = createTimeline(groups, index => {
+      body.innerHTML = index < 0 ? "" : renderGroup(groups[index], index);
+      const line = body.firstElementChild;
+      line?.classList.add("active");
+      return line;
+    }, ".karaoke-word");
+    container.hidden = false;
+    document.body.classList.add("karaoke-lyrics-active");
+    refresh();
   }
 
   function hide() {
-    ensureContainer();
     stopLoop();
-    visible = false;
-    groups = [];
-    activeIndex = -1;
+    timeline = null;
+    currentKey = "";
+    if (!container) return;
     body.innerHTML = "";
     container.hidden = true;
     document.body.classList.remove("karaoke-lyrics-active");
@@ -8408,13 +8449,11 @@ const KaraokeLyrics = (() => {
   async function load(audio) {
     ensureContainer();
     if (!floatingLyricsEnabled()) {
-      currentKey = "";
       hide();
       return;
     }
     const key = `${audio?.source || ""}:${audio?.custom_id || ""}:${audio?.raw_lrc || audio?.lrc || ""}`;
     if (!audio || !key.trim()) {
-      currentKey = "";
       hide();
       return;
     }
@@ -8422,8 +8461,8 @@ const KaraokeLyrics = (() => {
       update();
       return;
     }
-    currentKey = key;
     hide();
+    currentKey = key;
 
     const url = audio.raw_lrc || audio.lrc;
     if (!url) return;
@@ -8431,78 +8470,28 @@ const KaraokeLyrics = (() => {
       const response = await fetch(url);
       if (!response.ok) return;
       const raw = await response.text();
-      if (key !== currentKey) return;
-      if (!floatingLyricsEnabled()) {
-        currentKey = "";
-        hide();
-        return;
-      }
+      if (key !== currentKey || !floatingLyricsEnabled()) return;
       const parsed = parse(raw);
-      if (parsed.type !== "karaoke") {
-        hide();
-        return;
-      }
-      show(parsed.groups);
-      update();
-      startLoop();
+      if (parsed.type === "karaoke") show(parsed.groups);
     } catch (_) {
-      hide();
+      if (key === currentKey) hide();
     }
   }
 
   function update() {
-    if (!floatingLyricsEnabled()) return;
-    if (!visible || !ap?.audio || groups.length === 0) return;
-    const ms = Math.max(0, (Number(ap.audio.currentTime) || 0) * 1000);
-    let nextIndex = -1;
-    for (let i = 0; i < groups.length; i++) {
-      if (ms >= groups[i].start) nextIndex = i;
-      else break;
-    }
-    if (nextIndex < 0) return;
-
-    const active = body.querySelector(
-      `.karaoke-group[data-index="${nextIndex}"]`,
-    );
-    if (!active) return;
-    if (nextIndex !== activeIndex) {
-      body
-        .querySelectorAll(".karaoke-group.active")
-        .forEach((el) => el.classList.remove("active"));
-      active.classList.add("active");
-      const targetTop =
-        active.offsetTop -
-        Math.max(0, (body.clientHeight - active.clientHeight) / 2);
-      body.scrollTo({ top: Math.max(0, targetTop), behavior: "smooth" });
-      activeIndex = nextIndex;
-    }
-    body.querySelectorAll(".karaoke-word").forEach((word) => {
-      const start = Number(word.dataset.start || 0);
-      const end = Number(word.dataset.end || start + fallbackLineDuration);
-      const progress = getProgress(ms, start, end);
-      // 核心修复：100% 进度时直接加上安全距离，防止强迫症切缝
-      word.style.setProperty(
-        "--karaoke-progress",
-        progress === 1 ? "calc(100% + 8px)" : `${(progress * 100).toFixed(3)}%`,
-      );
-      word.classList.toggle("is-active", progress > 0 && progress < 1);
-    });
+    if (canRender() && ap?.audio) timeline(Math.max(0, ap.audio.currentTime * 1000));
   }
 
-  function handlePlayStateChange(isPlaying) {
-    if (!floatingLyricsEnabled()) {
-      hide();
-      return;
-    }
-    if (isPlaying) {
-      startLoop();
-      return;
-    }
-    update();
+  function onTimeUpdate() {
+    if (!animationFrame && timeline) refresh();
+  }
+
+  function suspend() {
     stopLoop();
+    update();
   }
 
-  return { load, update, hide, parse, handlePlayStateChange };
+  return { load, update, onTimeUpdate, refresh, suspend, hide, parse, createTimeline };
 })();
 
 window.KaraokeLyrics = KaraokeLyrics;
@@ -9873,7 +9862,10 @@ applyPlayerPlaybackRate(playerSpeed);
 
 setupMediaSession();
 if (ap?.audio) {
-  ap.audio.addEventListener("timeupdate", () => KaraokeLyrics.update());
+  ap.audio.addEventListener("timeupdate", KaraokeLyrics.onTimeUpdate);
+  // APlayer notifies listeners before changing its visibility class.
+  ap.on("lrcshow", () => queueMicrotask(KaraokeLyrics.refresh));
+  ap.on("lrchide", () => queueMicrotask(KaraokeLyrics.refresh));
   ap.audio.addEventListener("seeked", () => KaraokeLyrics.update());
   ap.audio.addEventListener("loadedmetadata", () => {
     syncCurrentMediaDuration();
@@ -9884,15 +9876,10 @@ if (ap?.audio) {
   ap.audio.addEventListener("emptied", () => {
     applyPlayerPlaybackRate(playerSpeed);
   });
-  ap.audio.addEventListener("play", () =>
-    KaraokeLyrics.handlePlayStateChange(true),
-  );
-  ap.audio.addEventListener("pause", () =>
-    KaraokeLyrics.handlePlayStateChange(false),
-  );
-  ap.audio.addEventListener("ended", () =>
-    KaraokeLyrics.handlePlayStateChange(false),
-  );
+  ap.audio.addEventListener("playing", KaraokeLyrics.refresh);
+  for (const event of ["waiting", "pause", "ended"]) {
+    ap.audio.addEventListener(event, KaraokeLyrics.suspend);
+  }
 }
 
 // === 播放模式切换按钮 ===

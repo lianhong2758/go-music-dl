@@ -118,6 +118,7 @@ class PlaybackService : MediaSessionService(), Player.Listener {
         put("duration", player.duration.coerceAtLeast(0))
         put("play", player.playWhenReady && player.playbackState != Player.STATE_ENDED && player.playerError == null)
         put("playing", player.isPlaying)
+        put("speed", player.playbackParameters.speed.toDouble())
         put("buffered", player.bufferedPosition.coerceAtLeast(0))
         put("error", player.playerError?.errorCodeName.orEmpty())
     }

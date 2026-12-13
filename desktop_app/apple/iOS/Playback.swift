@@ -124,7 +124,7 @@ final class Playback: NSObject {
     }
 
     func state(sequence: Int, includeQueue: Bool) -> JSON {
-        var result: JSON = ["seq": sequence, "index": index, "position": position,
+        var result: JSON = ["seq": sequence, "index": index, "position": position, "speed": speed,
             "duration": player.currentItem?.duration.milliseconds ?? 0,
             "buffered": player.currentItem?.loadedTimeRanges.last?.timeRangeValue.end.milliseconds ?? 0,
             "play": wantsPlay, "playing": player.timeControlStatus == .playing, "error": message]

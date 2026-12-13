@@ -810,12 +810,6 @@
         return minute * 60000 + second * 1000 + Number(ms.slice(0, 3));
     }
 
-    function lyricProgress(nowMs, start, end) {
-        if (nowMs <= start) return 0;
-        if (!Number.isFinite(end) || end <= start) return 1;
-        return Math.max(0, Math.min(1, (nowMs - start) / (end - start)));
-    }
-
     function parseLyricLine(line) {
         lyricTimeRe.lastIndex = 0;
         const matches = Array.from(String(line || '').matchAll(lyricTimeRe));
@@ -1020,7 +1014,7 @@
     }
 
     window.VideoGen = {
-      data: null, customVisual: null, lyricTimes: [], lyricRaw: [], lyricGroups: [], lyricMode: 'line', lastActiveIndex: -1,
+      data: null, customVisual: null, lyricRaw: [], lyricGroups: [], lyricMode: 'line', lyricTimeline: null,
       audioCtx: null, analyser: null, sourceNode: null, localSourceNode: null,
       _audioRoutingConnected: false, _localSourceConnected: false,
       isPlaying: false, rtCanvas: null, rtCtx: null, animationId: null, isVideoBg: false,
@@ -1313,7 +1307,11 @@
         this._currentAudioEl = audioEl;
 
         if (!this.apTimeHandler) {
-            this.apTimeHandler = () => this.syncLyrics();
+            this.apTimeHandler = () => {
+                if (!this.lyricsAnimationId && !document.hidden) this.syncLyrics();
+            };
+            this.apWaitingHandler = () => this.stopLyricsLoop();
+            this.apPlayingHandler = () => this.startLyricsLoop();
             this.apPlayHandler = () => { 
                 if (!this.isLocalAudio && window.currentPlayingId !== this.data.id) return;
                 this.isPlaying = true; this.updatePlayUI(); this.initAudioContext(); this.startRealtimeVisualizer(); this.startLyricsLoop();
@@ -1331,6 +1329,8 @@
         }
 
         audioEl.addEventListener('timeupdate', this.apTimeHandler);
+        audioEl.addEventListener('waiting', this.apWaitingHandler);
+        audioEl.addEventListener('playing', this.apPlayingHandler);
         audioEl.addEventListener('play', this.apPlayHandler);
         audioEl.addEventListener('pause', this.apPauseHandler);
         audioEl.addEventListener('ended', this.apEndHandler);
@@ -1339,6 +1339,8 @@
       detachEvents: function(audioEl) {
           if (!audioEl) return;
           audioEl.removeEventListener('timeupdate', this.apTimeHandler);
+          audioEl.removeEventListener('waiting', this.apWaitingHandler);
+          audioEl.removeEventListener('playing', this.apPlayingHandler);
           audioEl.removeEventListener('play', this.apPlayHandler);
           audioEl.removeEventListener('pause', this.apPauseHandler);
           audioEl.removeEventListener('ended', this.apEndHandler);
@@ -1346,6 +1348,7 @@
 
       open: async function (songData) {
         this.data = songData; this.customVisual = null;
+        this.lyricTimeline = null;
         this.initSpeedControl();
         this.syncTrackActions(songData);
         this.isLocalAudio = false; this._currentLocalAudioFile = null;
@@ -1421,10 +1424,13 @@
         
         fetch(buildVideoGenLyricURL(songData))
             .then(r => r.text())
-            .then(text => this.parseAndSetLyrics(text));
+            .then(text => {
+                if (this.data === songData) this.parseAndSetLyrics(text);
+            });
 
         modal.style.display = "flex";
         document.body.classList.add("vg-open");
+        window.KaraokeLyrics.refresh();
         requestAnimationFrame(() => { 
             modal.classList.add("active"); this.initRealtimeCanvas(); 
             if (this.isPlaying) this.apPlayHandler(); 
@@ -1439,6 +1445,7 @@
         if (this.resizeObserver) { this.resizeObserver.disconnect(); this.resizeObserver = null; }
         const m = document.getElementById("vg-modal"); m.classList.remove("active");
         document.body.classList.remove("vg-open");
+        window.KaraokeLyrics.refresh();
         setTimeout(() => { m.style.display = "none"; this.reset(); }, 500);
       },
 
@@ -1451,7 +1458,7 @@
 
       parseAndSetLyrics: function (text) {
         const box = document.getElementById("vg-lyrics"); box.innerHTML = "";
-        this.lyricTimes = []; this.lyricRaw = []; this.lyricGroups = []; this.lyricMode = 'line'; this.lastActiveIndex = -1;
+        this.lyricRaw = [];
 
         const parsed = parseLyrics(text);
         this.lyricGroups = parsed.groups;
@@ -1462,7 +1469,6 @@
             if (!orig) return;
 
             const t = group.time;
-            this.lyricTimes.push({ time: t, content: orig.text });
             this.lyricRaw.push({ time: t, text: orig.text });
 
             const d = document.createElement("div");
@@ -1500,13 +1506,33 @@
             };
             box.appendChild(d);
         });
-        if (this.lyricTimes.length === 0) box.innerHTML = '<p style="padding-top:100px; color:rgba(255,255,255,0.5);">纯音乐 / 无歌词</p>';
+        const lines = Array.from(box.children);
+        this.lyricTimeline = window.KaraokeLyrics.createTimeline(parsed.groups, (index, previous) => {
+            lines[previous]?.classList.remove("active");
+            // Mark only the rows crossed by playback or a seek, never every word.
+            if (parsed.type === 'karaoke') {
+                for (let i = Math.max(0, Math.min(previous, index)); i < Math.max(previous, index); i++) {
+                    lines[i].classList.toggle("played", index > previous);
+                }
+            }
+            const line = lines[index];
+            line?.classList.add("active");
+            line?.scrollIntoView({ behavior: "smooth", block: "center" });
+            return line;
+        }, parsed.type === 'karaoke' ? '.vg-word' : null);
+        if (lines.length && document.body.classList.contains('vg-open')) this.syncLyrics();
+        if (!lines.length) box.innerHTML = '<p style="padding-top:100px; color:rgba(255,255,255,0.5);">纯音乐 / 无歌词</p>';
       },
   
       initRealtimeCanvas: function() {
           const c = document.getElementById('vg-visualizer'); c.innerHTML = '<canvas id="vg-rt-canvas"></canvas>';
           this.rtCanvas = document.getElementById('vg-rt-canvas'); this.rtCtx = this.rtCanvas.getContext('2d');
-          const rz = () => { this.rtCanvas.width = c.offsetWidth; this.rtCanvas.height = c.offsetHeight; }; rz();
+          const rz = () => {
+              this.rtCanvas.width = c.offsetWidth;
+              this.rtCanvas.height = c.offsetHeight;
+              if (this.isPlaying && !this.isLocalAudio && window.MusicDLNative) this.startRealtimeVisualizer();
+          };
+          rz();
           if(!this.resizeObserver) { this.resizeObserver = new ResizeObserver(rz); this.resizeObserver.observe(c); }
       },
 
@@ -1632,9 +1658,12 @@
       },
       startRealtimeVisualizer: function() {
           if (!this.initAudioContext() || !this.connectAudioSource() || !this.analyser) return;
+          this.stopRealtimeVisualizer();
           const dataArray = new Uint8Array(this.analyser.frequencyBinCount);
           const animate = () => {
-              if (!this.isPlaying) return; this.animationId = requestAnimationFrame(animate);
+              if (!this.isPlaying) return;
+              // Native playback never feeds the Web Audio analyser. Paint its static ring once.
+              if (this.isLocalAudio || !window.MusicDLNative) this.animationId = requestAnimationFrame(animate);
               this.analyser.getByteFrequencyData(dataArray);
               const visResult = processVisualizerBars(dataArray);
               this.rtCtx.clearRect(0, 0, this.rtCanvas.width, this.rtCanvas.height);
@@ -1646,11 +1675,11 @@
       },
       stopRealtimeVisualizer: function() { if (this.animationId) cancelAnimationFrame(this.animationId); },
       startLyricsLoop: function() {
-          if (this.lyricsAnimationId) return;
+          if (this.lyricsAnimationId || document.hidden || !this.isPlaying || this._currentAudioEl?.readyState < 2) return;
           const tick = () => {
               this.lyricsAnimationId = null;
               this.syncLyrics();
-              if (!this.isPlaying) return;
+              if (!this.isPlaying || document.hidden) return;
               this.lyricsAnimationId = requestAnimationFrame(tick);
           };
           this.lyricsAnimationId = requestAnimationFrame(tick);
@@ -1725,41 +1754,29 @@
         
         const ct = audioEl.currentTime, dur = audioEl.duration || 0;
         
-        if (!this.isDraggingProgress && dur > 0) { 
-            const sb = document.getElementById('vg-seek-bar'); 
-            const progress = Math.max(0, Math.min(100, (ct/dur)*100));
+        if (!this.isDraggingProgress && dur > 0) {
+            const sb = document.getElementById('vg-seek-bar');
+            const progress = Math.max(0, Math.min(100, (ct / dur) * 100));
             sb.value = progress;
             sb.style.setProperty('--vg-progress', `${progress.toFixed(3)}%`);
-            document.getElementById('vg-time-current').textContent = this.formatTime(ct); 
-            document.getElementById('vg-time-total').textContent = this.formatTime(dur); 
+            const current = document.getElementById('vg-time-current');
+            const total = document.getElementById('vg-time-total');
+            const elapsed = this.formatTime(ct), length = this.formatTime(dur);
+            if (current.textContent !== elapsed) current.textContent = elapsed;
+            if (total.textContent !== length) total.textContent = length;
         }
-        
-        if (this.lyricTimes.length === 0 || this.isUserScrolling) return;
-        let active = -1; for (let i = 0; i < this.lyricTimes.length; i++) { if (ct >= this.lyricTimes[i].time) active = i; else break; }
-        if (active === -1) return;
-
-        const ls = document.querySelectorAll(".vg-line");
-        if (active !== this.lastActiveIndex) {
-          ls.forEach(l => {
-            l.classList.remove("active");
-          });
-          const al = ls[active]; if (al) { al.classList.add("active"); if (!this.isUserScrolling) al.scrollIntoView({ behavior: "smooth", block: "center" }); }
-          this.lastActiveIndex = active;
-        }
-
-        if (this.lyricMode === 'karaoke') {
-          const ms = ct * 1000;
-          document.querySelectorAll(".vg-word").forEach(word => {
-            const start = Number(word.dataset.start || 0);
-            const end = Number(word.dataset.end || start + fallbackLineDuration);
-            const progress = lyricProgress(ms, start, end);
-            // 核心修复：100% 进度时直接加上安全距离，防止被裁切掉右侧描边
-            word.style.setProperty("--karaoke-progress", progress === 1 ? "calc(100% + 8px)" : `${(progress * 100).toFixed(3)}%`);
-            word.classList.toggle("is-active", progress > 0 && progress < 1);
-          });
-        }
+        if (!this.isUserScrolling) this.lyricTimeline?.(ct * 1000);
       },
     };
 
+    document.addEventListener('visibilitychange', () => {
+        if (!document.body.classList.contains('vg-open')) return;
+        const view = window.VideoGen;
+        if (document.hidden) view.stopLyricsLoop();
+        else {
+            view.syncLyrics();
+            view.startLyricsLoop();
+        }
+    });
     window.VideoGen.prepareAudioRouting();
 })();
