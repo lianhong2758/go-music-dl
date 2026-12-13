@@ -217,23 +217,52 @@ TUI 常用按键：
 
 本项目已配置 GitHub Actions 工作流。当推送代码并打上版本标签（如 `v1.0.0`）时，会自动触发 `.github/workflows/docker.yml`，构建跨平台镜像（支持 amd64 和 arm64）并推送到 DockerHub。
 
-### Android APK 构建
+### 移动端构建
 
-客户端位于 [desktop_app/kotlin](desktop_app/kotlin/README.md)，使用 Kotlin、Media3、WebView 和 Go JNI。需要 JDK 21、Go、Android SDK Platform 35、Build Tools 36.0.0、NDK 28.2.13676358。设置 `JAVA_HOME`、`ANDROID_HOME`，将 Go 和 Git 加入 PATH。
+本地命令在仓库根目录执行。GitHub Actions 可以分别运行 **Android APK** 和 **iOS IPA**，不依赖桌面版或发布标签。推送 `v*` 标签时，`release.yml` 并行调用两个移动端工作流，待 GoReleaser 创建 Release 后分别附加成功构建的移动端产物。形如 `v1.2.3` 的标签会设置移动端版本 `1.2.3`，构建号默认使用 Git 提交数。
 
-在仓库根目录运行（Windows）：
+#### Android
+
+需要 JDK 21、Go、Android SDK Platform 35、Build Tools 36.0.0、NDK 28.2.13676358。设置 `JAVA_HOME`、`ANDROID_HOME`，将 Go 和 Git 加入 PATH。详见 [Android 构建说明](desktop_app/kotlin/README.md)。
 
 ```bat
-:: 快速构建 ARM64 调试包
-desktop_app\kotlin\gradlew.bat -p desktop_app\kotlin assembleDebug
-
-:: 生成通用包及 ARM64、x86_64 分包
-package_app.bat debug
+:: Windows：单架构调试包，或带签名的正式发布包
+package_app.bat debug arm64-v8a full
+package_app.bat release all full
 ```
 
-`package_app.bat` 在根目录输出 `music-dl.apk`（支持 armeabi-v7a、arm64-v8a、x86、x86_64）、`music-dl_arm64-v8a.apk` 和 `music-dl_x86_64.apk`。默认内置 FFmpeg 和 FFprobe。
+```bash
+# Linux / macOS / Git Bash
+bash package_app.sh android debug x86_64 lite
+bash package_app.sh android release all full
+```
 
-正式发布时设置 `ANDROID_KEYSTORE_FILE`（绝对路径或相对仓库根目录）和 `ANDROID_KEYSTORE_PASSWORD`，执行 `package_app.bat release`。未指定参数时，配置了密钥文件则构建发布包，否则构建调试包。GitHub Actions 的 `release.yml` 使用 `release` 环境中的 `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`，验证签名和各架构原生库后上传三个 APK。
+`all full` 输出 `music-dl.apk`（四种 ABI）、`music-dl_arm64-v8a.apk` 和 `music-dl_x86_64.apk`。默认内置 FFmpeg 和 FFprobe；`lite` 精简版单独命名。正式签名需要 `ANDROID_KEYSTORE_FILE` 和 `ANDROID_KEYSTORE_PASSWORD`。GitHub 单独手动构建只生成调试包，正式发布使用 `release` 环境的 `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`。
+
+#### iOS / iPadOS
+
+**Windows**：安装 GitHub CLI 并运行 `gh auth login`。在仓库根目录执行 [package_ios.bat](package_ios.bat)，通过 [iOS IPA 工作流](.github/workflows/ios.yml) 远程构建：
+
+```bat
+:: 当前分支的真机未签名 IPA
+package_ios.bat
+:: 模拟器应用
+package_ios.bat simulator
+:: 指定 main 分支，两种产物都构建
+package_ios.bat all main
+```
+
+仅构建已推送的代码。脚本提交请求后即退出，完成后在 GitHub Actions 对应运行的 Artifacts 中下载 `music-dl-ios`。首次使用需先将工作流推送到默认分支。
+
+**Mac 本地**：安装 Xcode、XcodeGen 和 Go 后执行：
+
+```bash
+bash package_app.sh ios device      # 真机未签名 IPA
+bash package_app.sh ios simulator   # 模拟器 .app 压缩包
+bash package_app.sh ios archive     # 本机使用自己的证书签名导出
+```
+
+产物位于 `desktop_app/apple/build/`。GitHub 发布的 `music-dl-ios-unsigned.ipa` **需要签名后才能安装**。本地签名参数及各模式见 [iOS 构建说明](desktop_app/apple/README.md)。
 
 ### Docker 镜像发布
 
@@ -406,13 +435,13 @@ go-music-dl/
 ├── desktop/               # 桌面应用 (Rust + Tao/Wry)
 ├── desktop_go/            # 桌面应用 (Go + webview2 )
 ├── desktop_app/kotlin/    # Android 应用 (Kotlin + Media3 + WebView + Go)
+├── desktop_app/apple/     # iOS 应用 (SwiftUI + AVPlayer + WKWebView + Go)
 ├── data/                  # 数据目录，Docker 首次启动时自动创建
 │   ├── downloads/         # 下载的音乐文件
 │   ├── video_output/      # 生成的视频文件
 │   ├── cookies.json       # Cookie 配置文件
 │   └── settings.db        # 统一 SQLite 数据库（设置 / Cookie / 自制歌单）
 ├── .github/workflows/     # GitHub Actions 工作流
-├── .github/scripts/       # GitHub Actions 辅助脚本（Android APK 校验）
 ├── screenshots/           # 截图资源
 ├── docker-compose.yml     # Docker 生产环境配置 (直接拉取镜像)
 ├── docker-compose.dev.yml # Docker 开发环境配置 (本地构建)
@@ -421,7 +450,9 @@ go-music-dl/
 ├── README.md              # 主项目说明
 ├── package.bat            # 构建Rust桌面程序脚本
 ├── package_go.bat         # 构建Go桌面程序脚本
-├── package_app.bat        # 构建Android移动应用脚本
+├── package_app.bat        # Windows Android 打包入口
+├── package_ios.bat        # Windows 触发 iOS 远程构建
+├── package_app.sh         # Android / iOS 打包入口
 ├── run.bat                # Go Music DL - 启动脚本 (Windows)
 └── run.sh                 # Go Music DL - 启动脚本 (Linux/macOS)
 ```

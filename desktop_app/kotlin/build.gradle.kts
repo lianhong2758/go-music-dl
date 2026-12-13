@@ -1,4 +1,7 @@
+import java.io.IOException
 import java.net.URI
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.security.MessageDigest
 import java.util.zip.ZipFile
 
@@ -24,12 +27,17 @@ val targets = mapOf(
 require(abi in setOf("arm64-v8a", "x86_64", "all")) { "Use -Pabi=arm64-v8a, x86_64 or all" }
 val abis = if (abi == "all") targets.keys else setOf(abi)
 val withFFmpeg = providers.gradleProperty("withFFmpeg").getOrElse("true").toBooleanStrict()
-val fullApk = providers.gradleProperty("fullApkUrl").orNull.orEmpty()
+val fullApk = providers.gradleProperty("fullApkUrl").orElse(providers.environmentVariable("FULL_APK_URL")).orNull.orEmpty()
 require(fullApk.isEmpty() || fullApk.matches(Regex("https://[a-zA-Z0-9./_~-]+"))) { "Use an HTTPS fullApkUrl" }
-val buildNumber = providers.gradleProperty("buildNumber").orElse(providers.exec {
+val appVersion = providers.environmentVariable("APP_VERSION").getOrElse("1.0.0")
+require(appVersion.matches(Regex("[0-9]+([.][0-9]+){0,2}"))) { "Invalid APP_VERSION: $appVersion" }
+val gitCount = providers.exec {
     commandLine("git", "rev-list", "--count", "HEAD")
     isIgnoreExitValue = true
-}.standardOutput.asText.map { it.trim().ifEmpty { "1" } }).get().toInt()
+}.standardOutput.asText.map { it.trim().ifEmpty { "1" } }
+val buildNumber = providers.gradleProperty("buildNumber")
+    .orElse(providers.environmentVariable("BUILD_NUMBER")).orElse(gitCount).get().toInt()
+require(buildNumber in 1..2100000000) { "Invalid Android buildNumber: $buildNumber" }
 val api = 26
 val generated = layout.buildDirectory.dir("generated")
 val repo = file("../..")
@@ -37,13 +45,14 @@ val repo = file("../..")
 android {
     namespace = "com.musicdl.app"
     compileSdk = 35
+    buildToolsVersion = "36.0.0"
     ndkVersion = "28.2.13676358"
     defaultConfig {
         applicationId = "com.musicdl.app.util"
         minSdk = api
         targetSdk = 35
         versionCode = buildNumber
-        versionName = "1.0.0.$buildNumber"
+        versionName = "$appVersion.$buildNumber"
         if (abi != "all") ndk { abiFilters += abis }
         buildConfigField("String", "FULL_APK_URL", "\"$fullApk\"")
     }
@@ -58,7 +67,7 @@ android {
     buildFeatures { buildConfig = true }
     sourceSets["main"].apply {
         res.directories.add(generated.get().dir("icons").asFile.absolutePath)
-        jniLibs.directories.add(generated.get().dir("jniLibs").asFile.absolutePath)
+        jniLibs.directories.add(generated.get().dir("goLibs/$abi").asFile.absolutePath)
         if (withFFmpeg) jniLibs.directories.add(generated.get().dir("ffmpegLibs/$abi").asFile.absolutePath)
     }
     // FFmpeg is launched by os/exec and must be extracted into nativeLibraryDir.
@@ -80,7 +89,7 @@ val buildBackend = abis.map { target ->
     val (arch, triple) = targets.getValue(target)
     val clang = ndk.resolve("toolchains/llvm/prebuilt/$host/bin/$triple$api-clang$suffix")
     tasks.register<Exec>("buildBackend_$arch") {
-        val output = generated.get().file("jniLibs/$target/libmusicdl.so").asFile
+        val output = generated.get().file("goLibs/$abi/$target/libmusicdl.so").asFile
         doFirst {
             check(clang.isFile) { "Missing Android NDK compiler: $clang" }
             output.parentFile.mkdirs()
@@ -112,6 +121,7 @@ val prepareFFmpeg = tasks.register("prepareFFmpeg") {
     val archive = layout.buildDirectory.file("ffmpeg/$abi.apk").get().asFile
     val output = generated.get().dir("ffmpegLibs/$abi").asFile
     inputs.property("sha256", digest)
+    val offline = gradle.startParameter.isOffline
     outputs.dir(output)
     doLast {
         fun valid(file: File): Boolean {
@@ -128,15 +138,31 @@ val prepareFFmpeg = tasks.register("prepareFFmpeg") {
             return hash.digest().joinToString("") { "%02x".format(it) } == digest
         }
         if (!valid(archive)) {
+            check(!offline) { "Missing verified FFmpeg cache: $archive (SHA-256 $digest)" }
             archive.parentFile.mkdirs()
             val url = URI("https://api.github.com/repos/guohuiyuan/go-music-dl/releases/assets/$asset")
-            val connection = url.toURL().openConnection().apply {
-                connectTimeout = 15000
-                readTimeout = 60000
-                setRequestProperty("Accept", "application/octet-stream")
+            val part = File.createTempFile("$abi-", ".part", archive.parentFile)
+            try {
+                for (attempt in 1..3) {
+                    try {
+                        val connection = url.toURL().openConnection().apply {
+                            connectTimeout = 15000
+                            readTimeout = 90000
+                            setRequestProperty("Accept", "application/octet-stream")
+                        }
+                        connection.getInputStream().use { input -> part.outputStream().use { input.copyTo(it) } }
+                        check(valid(part)) { "FFmpeg SHA-256 mismatch for $abi (expected $digest)" }
+                        Files.move(part.toPath(), archive.toPath(), REPLACE_EXISTING)
+                        break
+                    } catch (e: IOException) {
+                        if (attempt == 3) throw e
+                        logger.warn("FFmpeg download failed ($attempt/3), retrying: ${e.message}")
+                        Thread.sleep(2000L * attempt)
+                    }
+                }
+            } finally {
+                part.delete()
             }
-            connection.getInputStream().use { input -> archive.outputStream().use { input.copyTo(it) } }
-            check(valid(archive)) { "FFmpeg archive failed SHA-256 verification: $archive" }
         }
         ZipFile(archive).use { zip ->
             for (target in abis) {
@@ -154,4 +180,78 @@ val prepareFFmpeg = tasks.register("prepareFFmpeg") {
 tasks.named("preBuild") {
     dependsOn(buildBackend, prepareIcon)
     if (withFFmpeg) dependsOn(prepareFFmpeg)
+}
+
+// The same export path is used by Windows, Unix and Actions. Keep assembleRelease
+// unsigned for Android Studio; only an explicit exportReleaseApks signs anything.
+val apkSigner = sdk.resolve("build-tools/${android.buildToolsVersion}/lib/apksigner.jar")
+val outputDir = repo.resolve(providers.environmentVariable("APK_OUTPUT_DIR").getOrElse("."))
+val exports = if (abi == "all") listOf("universal", "arm64-v8a", "x86_64") else listOf(abi)
+
+fun runSigner(vararg args: String) {
+    check(apkSigner.isFile) { "Missing Android build tools: $apkSigner" }
+    val javaBin = File(System.getProperty("java.home"), "bin/java" + if (host.startsWith("windows")) ".exe" else "")
+    val result = ProcessBuilder(javaBin.path, "-jar", apkSigner.path, *args).inheritIO().start().waitFor()
+    check(result == 0) { "apksigner ${args.first()} failed (exit $result)" }
+}
+
+fun verifyPackage(apk: File, expected: Set<String>) {
+    ZipFile(apk).use { zip ->
+        val paths = zip.entries().asSequence().map { it.name }.toList()
+        val packaged = paths.filter { it.startsWith("lib/") && it.endsWith(".so") }.map { it.split('/')[1] }.toSet()
+        check(packaged == expected) { "Unexpected native architectures in ${apk.name}: $packaged, expected $expected" }
+        check(paths.none { it.startsWith("assets/ffmpeg/") }) { "Tools must be extracted under lib/<abi>" }
+        for (arch in expected) {
+            val prefix = "lib/$arch/"
+            check((zip.getEntry(prefix + "libmusicdl.so")?.size ?: 0) > 0) { "Missing Go backend for $arch" }
+            for (tool in listOf("libffmpeg.so", "libffprobe.so", "libc++_shared.so")) {
+                val entry = zip.getEntry(prefix + tool)
+                if (withFFmpeg) check(entry != null && entry.size >= 1048576) { "Missing or truncated $prefix$tool" }
+                else check(entry == null) { "Unexpected $prefix$tool in lite APK" }
+            }
+        }
+    }
+    runSigner("verify", apk.path)
+}
+
+for (variant in listOf("Debug", "Release")) {
+    val release = variant == "Release"
+    val type = variant.lowercase()
+    val inputDir = layout.buildDirectory.dir("outputs/apk/$type")
+    tasks.register("export${variant}Apks") {
+        group = "distribution"
+        dependsOn("assemble$variant")
+        doLast {
+            val signing = mutableListOf<String>()
+            if (release) {
+                val key = System.getenv("ANDROID_KEYSTORE_FILE")?.takeIf { it.isNotBlank() }?.let { repo.resolve(it) }
+                check(key != null && key.isFile && !System.getenv("ANDROID_KEYSTORE_PASSWORD").isNullOrEmpty()) {
+                    "Release requires ANDROID_KEYSTORE_FILE and ANDROID_KEYSTORE_PASSWORD"
+                }
+                signing += listOf("sign", "--ks", key.absolutePath, "--ks-pass", "env:ANDROID_KEYSTORE_PASSWORD")
+                System.getenv("ANDROID_KEY_ALIAS")?.takeIf { it.isNotBlank() }?.let { signing += listOf("--ks-key-alias", it) }
+                val pass = if (System.getenv("ANDROID_KEY_PASSWORD").isNullOrEmpty()) "ANDROID_KEYSTORE_PASSWORD" else "ANDROID_KEY_PASSWORD"
+                signing += listOf("--key-pass", "env:$pass", "--v4-signing-enabled", "false")
+            }
+            val staged = exports.map { arch ->
+                val split = if (abi == "all") "-$arch" else ""
+                val suffix = if (release) "release-unsigned" else "debug"
+                val input = inputDir.get().file("MusicDL$split-$suffix.apk").asFile
+                check(input.isFile) { "Expected Gradle output not found: $input" }
+                val label = if (arch == "universal") "" else "_$arch"
+                val name = if (withFFmpeg) "music-dl$label.apk" else "music-dl-lite$label.apk"
+                val apk = temporaryDir.resolve(name)
+                if (release) runSigner(*signing.toTypedArray(), "--out", apk.path, input.path)
+                else input.copyTo(apk, overwrite = true)
+                verifyPackage(apk, if (arch == "universal") targets.keys else setOf(arch))
+                apk
+            }
+            outputDir.mkdirs()
+            for (apk in staged) {
+                val destination = outputDir.resolve(apk.name)
+                Files.copy(apk.toPath(), destination.toPath(), REPLACE_EXISTING)
+                logger.lifecycle("Exported $type v$buildNumber: $destination")
+            }
+        }
+    }
 }

@@ -602,6 +602,21 @@ func StartDesktop(port string) {
 }
 
 func StartWithOptions(port string, opts StartOptions) {
+	startWithOptions(port, opts, nil, nil)
+}
+
+// ServeEmbedded takes ownership of an already bound loopback listener. The
+// embedding app supplies request authentication instead of the web login.
+func ServeEmbedded(listener *net.TCPListener, authenticate func(http.Handler) http.Handler) {
+	defer listener.Close()
+	addr := listener.Addr().(*net.TCPAddr)
+	if !addr.IP.IsLoopback() || authenticate == nil {
+		return
+	}
+	startWithOptions(fmt.Sprint(addr.Port), StartOptions{DisableAuth: true, ListenHost: addr.IP.String()}, listener, authenticate)
+}
+
+func startWithOptions(port string, opts StartOptions, listener net.Listener, wrap func(http.Handler) http.Handler) {
 	RoutePrefix = NormalizeBasePath(opts.BasePath)
 	localDownloadAuthBypass.Store(opts.DisableAuth)
 	core.CM.Load()
@@ -759,7 +774,9 @@ func StartWithOptions(port string, opts StartOptions) {
 	}
 
 	listenAddr := opts.ListenHost + ":" + port
-	listener, err := net.Listen("tcp", listenAddr)
+	if listener == nil {
+		listener, err = net.Listen("tcp", listenAddr)
+	}
 	if err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "address already in use") {
 			fmt.Fprintf(os.Stderr, "Failed to start web server: port %s is already in use. Please use --port to specify another port, e.g. music-dl web --port 8081\n", port)
@@ -784,7 +801,11 @@ func StartWithOptions(port string, opts StartOptions) {
 	if opts.ShouldOpenBrowser {
 		go func() { time.Sleep(500 * time.Millisecond); core.OpenBrowser(urlStr) }()
 	}
-	if err := http.Serve(listener, r); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	var handler http.Handler = r
+	if wrap != nil {
+		handler = wrap(handler)
+	}
+	if err := http.Serve(listener, handler); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		fmt.Fprintf(os.Stderr, "Web server stopped with error: %v\n", err)
 	}
 }

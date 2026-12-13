@@ -23,6 +23,7 @@ winres/desktop_go.winres.json
 extra-release-assets/
 __debug_bin*
 *.keystore
+*.jks
 *.keystore.base64
 .env
 build_log.txt

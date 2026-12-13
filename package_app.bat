@@ -2,41 +2,30 @@
 setlocal EnableExtensions DisableDelayedExpansion
 cd /d "%~dp0" || exit /b 1
 set "APP=desktop_app\kotlin"
-set "TYPE=debug"
-if defined ANDROID_KEYSTORE_FILE set "TYPE=release"
-if /i "%~1"=="release" set "TYPE=release"
-if /i "%~1"=="debug" set "TYPE=debug"
-if "%TYPE%"=="release" (
-    if not defined ANDROID_KEYSTORE_FILE goto :missingKey
-    if not exist "%ANDROID_KEYSTORE_FILE%" goto :missingKey
-    if not defined ANDROID_KEYSTORE_PASSWORD goto :missingKey
-    if not defined ANDROID_HOME set "ANDROID_HOME=%ANDROID_SDK_ROOT%"
+set "TASK=exportDebugApks"
+if defined ANDROID_KEYSTORE_FILE set "TASK=exportReleaseApks"
+if /i "%~1"=="debug" set "TASK=exportDebugApks"
+if /i "%~1"=="release" set "TASK=exportReleaseApks"
+if not "%~1"=="" if /i not "%~1"=="debug" if /i not "%~1"=="release" goto usage
+set "ABI=%~2"
+if not defined ABI set "ABI=all"
+if not "%ABI%"=="all" if not "%ABI%"=="arm64-v8a" if not "%ABI%"=="x86_64" goto usage
+set "FULL=true"
+if /i "%~3"=="lite" set "FULL=false"
+if not "%~3"=="" if /i not "%~3"=="lite" if /i not "%~3"=="full" goto usage
+if not "%~4"=="" goto usage
+if "%TASK%"=="exportReleaseApks" (
+    if not defined ANDROID_KEYSTORE_FILE goto missingKey
+    if not exist "%ANDROID_KEYSTORE_FILE%" goto missingKey
+    if not defined ANDROID_KEYSTORE_PASSWORD goto missingKey
 )
-set "SIGNER=%ANDROID_HOME%\build-tools\36.0.0\apksigner.bat"
-if "%TYPE%"=="release" if not exist "%SIGNER%" (
-    echo ERROR: Missing %SIGNER%
-    exit /b 1
-)
+if not defined ANDROID_HOME set "ANDROID_HOME=%ANDROID_SDK_ROOT%"
+call "%APP%\gradlew.bat" -p "%APP%" -Pabi=%ABI% -PwithFFmpeg=%FULL% %TASK%
+exit /b %ERRORLEVEL%
 
-set "TASK=assembleDebug"
-if "%TYPE%"=="release" set "TASK=assembleRelease"
-call "%APP%\gradlew.bat" -p "%APP%" -Pabi=all %TASK%
-if errorlevel 1 exit /b 1
-set "APKS=%APP%\build\outputs\apk\%TYPE%"
-call :publish universal music-dl.apk || exit /b 1
-call :publish arm64-v8a music-dl_arm64-v8a.apk || exit /b 1
-call :publish x86_64 music-dl_x86_64.apk || exit /b 1
-exit /b 0
-
-:publish
-if "%TYPE%"=="debug" (
-    copy /y "%APKS%\MusicDL-%~1-debug.apk" "%~2" >nul || exit /b 1
-) else (
-    call "%SIGNER%" sign --ks "%ANDROID_KEYSTORE_FILE%" --ks-pass env:ANDROID_KEYSTORE_PASSWORD --out "%~2" "%APKS%\MusicDL-%~1-release-unsigned.apk" || exit /b 1
-    call "%SIGNER%" verify "%~2" || exit /b 1
-)
-echo Built %~2 (%TYPE%)
-exit /b 0
+:usage
+echo Usage: package_app.bat [debug^|release] [all^|arm64-v8a^|x86_64] [full^|lite]
+exit /b 2
 
 :missingKey
 echo ERROR: Set ANDROID_KEYSTORE_FILE and ANDROID_KEYSTORE_PASSWORD for a release build.

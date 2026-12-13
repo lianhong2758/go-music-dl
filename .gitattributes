@@ -1,0 +1,5 @@
+/package_app.sh text eol=lf
+/package_app.bat text eol=crlf
+/package_ios.bat text eol=crlf
+/desktop_app/kotlin/gradlew text eol=lf
+/desktop_app/kotlin/gradlew.bat text eol=crlf

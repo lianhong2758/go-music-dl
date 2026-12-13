@@ -1,0 +1,41 @@
+name: iOS IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: device 为未签名 IPA，simulator 为模拟器应用
+        type: choice
+        options: [device, simulator, all]
+        default: device
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  ios:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Package iPhone and iPad app
+        env:
+          TARGET: ${{ inputs.target || 'device' }}
+        run: bash package_app.sh ios "$TARGET"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: music-dl-ios
+          if-no-files-found: error
+          compression-level: 0
+          path: |
+            desktop_app/apple/build/music-dl-ios-unsigned.ipa
+            desktop_app/apple/build/music-dl-ios-simulator.zip
