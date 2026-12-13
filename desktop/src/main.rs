@@ -14,6 +14,10 @@ use tao::window::WindowBuilder;
 use wry::{WebContext, WebViewBuilder};
 
 #[cfg(target_os = "windows")]
+mod instance_windows;
+#[cfg(target_os = "windows")]
+mod lyrics_window;
+#[cfg(target_os = "windows")]
 mod taskbar_windows;
 #[cfg(target_os = "windows")]
 mod tray_windows;
@@ -27,12 +31,16 @@ use std::os::windows::process::CommandExt;
 #[derive(Debug)]
 enum DesktopEvent {
     #[cfg(target_os = "windows")]
+    Lyrics(String),
+    #[cfg(target_os = "windows")]
     Taskbar(taskbar_windows::TaskbarAction),
     #[cfg(target_os = "windows")]
     Tray(tray_windows::TrayAction),
     #[cfg(target_os = "macos")]
     PickDownloadFolder(u64),
 }
+
+const ICON_DATA: &[u8] = include_bytes!("../icon.png");
 
 mod window_config {
     pub const TITLE: &str = "music-dl-desktop-rust";
@@ -93,6 +101,14 @@ impl Drop for BackendProcess {
 }
 
 fn main() -> wry::Result<()> {
+    // Claim the desktop session before extracting/spawning Go or registering a tray icon.
+    #[cfg(target_os = "windows")]
+    let Some(instance) = instance_windows::claim(tray_windows::startup_args_minimized())
+        .expect("Cannot register MusicDL desktop instance")
+    else {
+        return Ok(());
+    };
+
     let app_data_dir = prepare_app_data_dir().expect("Failed to prepare app data directory");
 
     let webview_data_dir = app_data_dir.join("webview");
@@ -133,7 +149,6 @@ fn main() -> wry::Result<()> {
         )),
     };
 
-    const ICON_DATA: &[u8] = include_bytes!("../icon.png");
     let icon = match image::load_from_memory(ICON_DATA) {
         Ok(img) => {
             let icon_rgba = img.to_rgba8();
@@ -185,12 +200,24 @@ fn main() -> wry::Result<()> {
     };
 
     #[cfg(target_os = "windows")]
+    let lyric_proxy = event_loop.create_proxy();
+    #[cfg(target_os = "windows")]
     let builder = builder
+        .with_initialization_script(include_str!("../../internal/desktopassets/lyrics_bridge.js"))
         .with_initialization_script(taskbar_windows::INITIALIZATION_SCRIPT)
         .with_initialization_script(tray_windows::INITIALIZATION_SCRIPT)
-        .with_ipc_handler(|request| {
+        .with_ipc_handler(move |request| {
             let body = request.body();
-            if !tray_windows::handle_settings_ipc(body) {
+            if let Some(data) = body.strip_prefix("lyrics:") {
+                if request
+                    .uri()
+                    .to_string()
+                    .starts_with("http://127.0.0.1:37777/music/")
+                    && data.len() < 4_194_304
+                {
+                    let _ = lyric_proxy.send_event(DesktopEvent::Lyrics(data.to_owned()));
+                }
+            } else if !tray_windows::handle_settings_ipc(body) {
                 taskbar_windows::handle_playback_state(body);
             }
         });
@@ -248,10 +275,26 @@ fn main() -> wry::Result<()> {
     #[cfg(target_os = "macos")]
     native_macos::install_native_menu();
 
-    event_loop.run(move |event, _, control_flow| {
+    #[cfg(target_os = "windows")]
+    instance.listen(event_loop.create_proxy());
+    #[cfg(target_os = "windows")]
+    let mut lyrics = lyrics_window::Lyrics::new(&event_loop, app_data_dir.join("lyrics.json"));
+    event_loop.run(move |event, _target, control_flow| {
         *control_flow = ControlFlow::Wait;
 
         match event {
+            #[cfg(target_os = "windows")]
+            tao::event::Event::UserEvent(DesktopEvent::Lyrics(message)) => {
+                lyrics.handle(&message, _target, &webview, &mut web_context);
+            }
+            #[cfg(target_os = "windows")]
+            tao::event::Event::WindowEvent {
+                window_id,
+                event: tao::event::WindowEvent::CloseRequested,
+                ..
+            } if window_id != window.id() => {
+                lyrics.handle("hide", _target, &webview, &mut web_context);
+            }
             #[cfg(target_os = "windows")]
             tao::event::Event::UserEvent(DesktopEvent::Taskbar(action)) => {
                 let script = taskbar_windows::control_script(action);
@@ -265,6 +308,9 @@ fn main() -> wry::Result<()> {
             }
             #[cfg(target_os = "windows")]
             tao::event::Event::UserEvent(DesktopEvent::Tray(action)) => match action {
+                tray_windows::TrayAction::Lyrics(cmd) => {
+                    lyrics.handle(cmd, _target, &webview, &mut web_context)
+                }
                 tray_windows::TrayAction::Show => {
                     window.set_visible(true);
                     window.set_minimized(false);
@@ -290,6 +336,7 @@ fn main() -> wry::Result<()> {
                     }
                 }
                 tray_windows::TrayAction::Exit => {
+                    lyrics.handle("save", _target, &webview, &mut web_context);
                     tray_windows::shutdown();
                     taskbar_windows::shutdown();
                     window.set_visible(false);
@@ -310,6 +357,8 @@ fn main() -> wry::Result<()> {
                 event: tao::event::WindowEvent::CloseRequested,
                 ..
             } => {
+                #[cfg(target_os = "windows")]
+                lyrics.handle("save", _target, &webview, &mut web_context);
                 #[cfg(target_os = "windows")]
                 if tray_available && tray_windows::should_close_to_tray() {
                     window.set_visible(false);
@@ -538,9 +587,10 @@ fn fetch_initial_desktop_settings() -> tray_windows::DesktopSettingsState {
         return state;
     };
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
-    let Ok(mut stream) =
-        TcpStream::connect_timeout(&addr, Duration::from_millis(server_config::CONNECT_TIMEOUT_MS))
-    else {
+    let Ok(mut stream) = TcpStream::connect_timeout(
+        &addr,
+        Duration::from_millis(server_config::CONNECT_TIMEOUT_MS),
+    ) else {
         return state;
     };
     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));

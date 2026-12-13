@@ -30,6 +30,14 @@ Android 用户优先选择 `arm64-v8a` APK，只有分片 APK 无法安装时再
 - Windows / Linux / macOS：从 Releases 下载 `music-dl-desktop-rust` 或 `music-dl-desktop-go` 对应平台包，解压后直接运行。
 - Android：优先下载 `music-dl_arm64-v8a.apk`，已内置 FFmpeg，无需额外安装。
 
+### Windows 桌面歌词（Go 版和 Rust 版）
+
+点击右侧工具栏的字幕按钮或按 `Ctrl+Alt+L` 显示 / 隐藏独立置顶歌词窗。按住歌词文字或工具栏的「移动」按钮拖动调整位置，悬停可切歌、调字号和配色、切换双行 / 翻译 / 单行，或按 100 ms 调整延迟。逐字高亮及翻译取决于歌曲提供的歌词数据。
+
+悬停在歌词上，点击「竖排」可将歌词改为自上而下显示，右列为当前歌词，左列为下一句或翻译。点击「横排」切回。两个方向分别记住窗口位置。Go 版将歌词设置保存在 `%APPDATA%\music-dl\lyrics.json`。Rust 版优先使用程序目录的 `lyrics.json`，程序目录不可写时使用 `%LOCALAPPDATA%\go-music-dl\lyrics.json`。
+
+按 `Ctrl+Alt+K` 锁定 / 解锁鼠标穿透。快捷键被占用时可用系统托盘菜单，或右键主界面的字幕按钮。主窗口最小化或收进托盘后仍可显示歌词，退出程序时关闭。Go 版和 Rust 版共用同一个本地服务端口和 Windows 单实例标识。在同一登录会话中重复打开任一版本，会唤起已有窗口。切换版本时请先从托盘菜单退出。
+
 ### Web / TUI
 
 ```bash

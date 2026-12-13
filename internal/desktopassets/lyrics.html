@@ -1,0 +1,276 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<style>
+*{box-sizing:border-box} html{background:#101820}
+body{margin:0;height:100vh;background:transparent;overflow:hidden;color:white;user-select:none;font-family:"Microsoft YaHei UI",sans-serif;cursor:move;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:36px 16px 6px;gap:6px;border-radius:16px}
+
+canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}body.painted div{visibility:hidden} nav{z-index:2;position:absolute;top:5px;display:flex;align-items:center;background:#131c2aef;border-radius:24px;gap:3px;padding:3px 8px;opacity:0;max-width:100%;overflow:auto}
+body.hover:not(.locked) nav{opacity:1}
+body.vertical nav{left:5px;top:50%;transform:translateY(-50%);flex-direction:column;width:84px;max-height:calc(100vh - 10px);padding:10px 3px}
+body.vertical nav button{max-width:100%;padding:5px 7px}
+body.vertical div{position:absolute;visibility:hidden}
+button{color:#e6edf5;background:none;border:none;font:600 13px "Segoe UI","Microsoft YaHei UI";border-radius:18px;cursor:pointer;white-space:nowrap;padding:5px 10px}
+#move{cursor:move}
+button:hover{background:#ffffff21;color:var(--accent)}
+#play{background:var(--accent);color:#101621}
+div{font-size:var(--size);white-space:pre;font-weight:800;line-height:1.28;-webkit-text-stroke:3px #111a;paint-order:stroke fill}
+#second{font-size:calc(var(--size)*.74);opacity:.88}
+span{background:linear-gradient(90deg,var(--accent) var(--p,0%),white var(--p,0%));background-clip:text;color:transparent;-webkit-text-stroke:0}
+#first{position:relative}
+#first::before{content:attr(data-label);position:absolute;inset:0;z-index:-1;color:#101820;-webkit-text-stroke:4px #101820}
+</style>
+<body><canvas></canvas>
+<nav>
+<button id="move" title="按住拖动桌面歌词">✥ 移动</button>
+<button data-act="smaller">A−</button><button data-act="larger">A+</button>
+<button data-act="color" title="切换高亮色">◉ 配色</button><button data-act="mode" id="mode">双行</button>
+<button data-act="vertical" id="direction" title="切换歌词方向">竖排</button>
+<button data-act="prev" title="上一首">◀◀</button><button data-act="play" id="play">播放</button><button data-act="next" title="下一首">▶▶</button>
+<button data-act="early" title="提前 100ms">−</button><button data-act="reset" title="重置歌词延迟" id="delay">0 ms</button><button data-act="late" title="延后 100ms">＋</button>
+<button data-act="lock" title="Ctrl+Alt+K 或托盘解锁">锁定</button><button data-act="hide" title="关闭歌词">✕</button>
+</nav>
+<div id="first"></div><div id="second"></div>
+<script>
+const $ = id => document.getElementById(id);
+const post = text => (window.ipc || window.chrome.webview).postMessage(text);
+const colors = ['#54e8ff','#ffdc69','#ff98cf','#8af7af'];
+const modes = ['双行','翻译','单行'];
+let prefs = {size:36,color:0,mode:0,delay:0,vertical:false};
+let visible = false, running = false, frame, anchor = 0, stamp = 0, rate = 1;
+let id, title = 'MusicDL', artist = '等待播放', groups = [], index = -2, offset = 0;
+const position = now => anchor + (running ? (now-stamp)*rate : 0);
+
+// Render the pixels and the native clipping mask from the same font rasterizer.
+// A change of highlight progress only repaints the glyphs, never the region.
+const canvas = document.querySelector('canvas');
+let ctx, rows, lastMask, navSize;
+const nav = document.querySelector('nav');
+const toolbarSize = () => nav.offsetWidth+':'+nav.offsetHeight;
+const segmenter = Intl.Segmenter && new Intl.Segmenter('zh',{granularity:'grapheme'});
+function verticalCells(words) {
+  return words.flatMap(word => {
+    const chars = segmenter ? Array.from(segmenter.segment(word.textContent),s=>s.segment)
+                            : Array.from(word.textContent);
+    return chars.map((text,i)=>({text,word,i,count:chars.length}));
+  });
+}
+function layoutRows() {
+  if (!window.CanvasRenderingContext2D) return;
+  const d = devicePixelRatio;
+  canvas.width = Math.round(innerWidth*d);
+  canvas.height = Math.round(innerHeight*d);
+  ctx = canvas.getContext('2d',{willReadFrequently:true});
+  ctx.scale(d,d);
+  ctx.textBaseline = 'middle';
+  ctx.lineJoin = 'round';
+  ctx.strokeStyle = '#101820';
+  rows = [$('first'),$('second')].filter(row=>!row.hidden).map((row,i)=>{
+    const size = prefs.size*(i ? .74 : 1);
+    const font = '800 '+size+'px "Microsoft YaHei UI",sans-serif';
+    ctx.font = font;
+    const words = i ? [row] : Array.from(row.children);
+    if (prefs.vertical) {
+      const cells = verticalCells(words), step = size*1.14;
+      const height = step*cells.length;
+      // Keep the current line on the right, leaving room for the hover controls.
+      const center = (innerWidth+90)/2;
+      const x = center + ($('second').hidden ? 0 : (i ? -.60 : .48)*prefs.size);
+      return {font,cells,x,step,height,scale:Math.min(1,(innerHeight-32)/Math.max(1,height))};
+    }
+    const widths = words.map(w=>ctx.measureText(w.textContent).width);
+    const width = widths.reduce((a,b)=>a+b,0);
+    const box = row.getBoundingClientRect();
+    return {font, words, widths, width, scale: Math.min(1,(innerWidth-32)/Math.max(1,width)), y:box.top+box.height/2};
+  });
+  document.body.classList.add('painted');
+}
+function highlight(gradient,fraction) {
+  gradient.addColorStop(fraction,colors[prefs.color]);
+  gradient.addColorStop(fraction,'#fff');
+  ctx.fillStyle = gradient;
+}
+function paintColumn(row) {
+  ctx.translate(row.x,innerHeight/2);
+  ctx.scale(row.scale,row.scale);
+  ctx.textAlign = 'center';
+  let top = -row.height/2;
+  for (const {text,word,i,count} of row.cells) {
+    const y = top+row.step/2;
+    ctx.strokeText(text,0,y);
+    const progress = Math.max(0,Math.min(1,(word.fraction || 0)*count-i));
+    highlight(ctx.createLinearGradient(0,top,0,top+row.step),progress);
+    ctx.fillText(text,0,y);
+    top += row.step;
+  }
+}
+function paint() {
+  if (!ctx) return;
+  ctx.clearRect(0,0,innerWidth,innerHeight);
+  for (const row of rows) {
+    ctx.save();
+    ctx.font = row.font;
+    ctx.lineWidth = 4;
+    if (row.cells) {
+      paintColumn(row);
+      ctx.restore();
+      continue;
+    }
+    ctx.translate(innerWidth/2,row.y);
+    ctx.scale(row.scale,row.scale);
+    let x = -row.width/2;
+    for (let i=0;i<row.words.length;i++) {
+      const word = row.words[i], width = row.widths[i];
+      ctx.strokeText(word.textContent,x,0);
+      highlight(ctx.createLinearGradient(x,0,x+width,0),word.fraction || 0);
+      ctx.fillText(word.textContent,x,0);
+      x += width;
+    }
+    ctx.restore();
+  }
+}
+function mask() {
+  if (!ctx || !visible) return;
+  const w=canvas.width,h=canvas.height,runs=[];
+  // During a direction change, wait for WebView2 to report the new size.
+  if (prefs.vertical !== (h>w)) return;
+  const bar=nav.getBoundingClientRect();
+  navSize=toolbarSize();
+  ctx.save();
+  if(document.body.classList.contains('hover')) {
+    ctx.beginPath();
+    ctx.roundRect(bar.x,bar.y,bar.width,bar.height,24);
+    ctx.fill();
+  }
+  const pixels=ctx.getImageData(0,0,w,h).data;
+  ctx.restore();
+  paint();
+  for(let y=0;y<h;y++){
+    let start=-1;
+    for(let x=0;x<=w;x++){
+      if(x<w && pixels[(y*w+x)*4+3]>60){
+        if(start<0) start=x;
+      } else if(start>=0){
+        runs.push([y,start,x]);
+        start=-1;
+      }
+    }
+  }
+  if(runs.length) post('mask:'+JSON.stringify(runs));
+}
+window.hoverLyrics = inside => {
+  if(document.body.classList.contains('hover')===inside) return;
+  document.body.classList.toggle('hover',inside);
+  mask();
+};
+function draw() {
+  cancelAnimationFrame(frame);
+  if (!visible) return;
+  const ms = position(performance.now()) + offset - prefs.delay;
+  let lo = 0, hi = groups.length;
+  while (lo < hi) {
+    const mid = (lo+hi) >> 1;
+    if (groups[mid].start <= ms) lo = mid+1;
+    else hi = mid;
+  }
+  const current = groups[lo-1]?.lines[0];
+  let changed = index !== lo-1; if (changed) {
+    index = lo-1;
+    const first = $('first'), second = $('second');
+    first.replaceChildren();
+    for (const word of current?.words || [{text:title}]) {
+      const span = document.createElement('span');
+      span.textContent = word.text;
+      first.appendChild(span);
+    }
+    first.dataset.label = first.textContent;
+    second.hidden = prefs.mode === 2;
+    second.textContent = (prefs.mode === 1 && groups[index]?.lines.length > 1
+      ? groups[index].lines.at(-1).text : groups[lo]?.lines[0].text) || artist;
+    layoutRows(); lastMask = null;
+  }
+  current?.words.forEach(({start,end},i) => {
+    const fraction = Math.max(0, Math.min(1,(ms-start)/Math.max(1,end-start)));
+    const node = $('first').children[i];
+    if (node.fraction !== fraction) {
+      node.style.setProperty('--p',fraction*100+'%');
+      node.fraction = fraction; changed = true;
+    }
+  });
+  if (changed) paint();
+  if (lastMask !== index || (ctx && document.body.classList.contains('hover') && toolbarSize() !== navSize)) {
+    lastMask = index; mask();
+  }
+  if (running && groups.length) frame = requestAnimationFrame(draw);
+}
+window.receive = state => {
+  if ('title' in state) {
+    ({id,title,artist} = state);
+    groups = []; index = -2; offset = 0;
+  } else if (state.id !== id) return;
+  else if (state.groups) {
+    ({groups,offset} = state);
+    index = -2;
+  } else {
+    const now = performance.now(), estimate = position(now);
+    const drift = state.position - estimate;
+    anchor = !running || !state.running || state.hard || Math.abs(drift)>200
+      ? state.position : estimate + (Math.abs(drift)>50 ? drift*.35 : 0);
+    stamp = now;
+    running = state.running; rate = state.speed;
+    $('play').textContent = state.paused ? '播放' : '暂停';
+  }
+  draw();
+};
+function style() {
+  document.body.classList.toggle('vertical',prefs.vertical);
+  $('direction').textContent = prefs.vertical ? '横排' : '竖排';
+  document.body.style.setProperty('--size',prefs.size+'px');
+  document.body.style.setProperty('--accent',colors[prefs.color]);
+  $('mode').textContent = modes[prefs.mode];
+  $('delay').textContent = prefs.delay+' ms';
+  index = -2; draw();
+}
+let hoverTimer;
+window.configure = (show,locked,saved) => {
+  visible = show;
+  clearInterval(hoverTimer);
+  document.body.classList.remove('hover');
+  if (show && !locked) hoverTimer = setInterval(() => post('cursor'), 150);
+  document.body.classList.toggle('locked',locked);
+  Object.assign(prefs,saved);
+  style();
+};
+nav.onclick = event => {
+  const action = event.target.dataset.act;
+  switch(action) {
+    case 'larger': prefs.size = Math.min(52,prefs.size+2); break;
+    case 'smaller': prefs.size = Math.max(18,prefs.size-2); break;
+    case 'mode': prefs.mode = (prefs.mode+1)%modes.length; break;
+    case 'vertical': prefs.vertical = !prefs.vertical; break;
+    case 'color': prefs.color = (prefs.color+1)%colors.length; break;
+    case 'early': prefs.delay -= 100; break;
+    case 'late': prefs.delay += 100; break;
+    case 'reset': prefs.delay = 0; break;
+    default: if(action) post(action); return;
+  }
+  style(); post('style:'+JSON.stringify(prefs));
+};
+document.onmousedown = event => {
+  if (event.button !== 0 || !visible || document.body.classList.contains('locked')) return;
+  if (event.target.closest('nav') && event.target !== $('move')) return;
+  event.preventDefault();
+  // Rust 使用系统拖动；Go 需要按下瞬间的物理像素偏移，不能等到异步回调再取起点。
+  if (window.ipc) return post('drag');
+  post('drag:' + JSON.stringify({
+    x: Math.round(event.clientX * devicePixelRatio),
+    y: Math.round(event.clientY * devicePixelRatio)
+  }));
+};
+document.oncontextmenu = e => e.preventDefault();
+window.onresize = () => {index=-2; draw();};
+post('ready');
+</script>
+</body>
+</html>

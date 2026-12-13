@@ -15,14 +15,15 @@ use windows::Win32::System::Registry::{
 };
 use windows::Win32::UI::Shell::{
     DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass, Shell_NotifyIconW, NIF_ICON,
-    NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
+    NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos, IsWindowVisible,
-    LoadIconW, LoadImageW, PostMessageW, RegisterWindowMessageW, SetForegroundWindow,
-    TrackPopupMenu, HICON, IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTCOLOR, MF_SEPARATOR, MF_STRING,
-    TPM_BOTTOMALIGN, TPM_RETURNCMD, TPM_RIGHTALIGN, TPM_RIGHTBUTTON, WM_APP, WM_CONTEXTMENU,
-    WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NCDESTROY, WM_NULL, WM_RBUTTONUP,
+    AppendMenuW, CreateIconFromResourceEx, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos,
+    GetSystemMetrics, IsWindowVisible, LoadImageW, PostMessageW, RegisterWindowMessageW,
+    SetForegroundWindow, TrackPopupMenu, HICON, IMAGE_ICON, LR_DEFAULTCOLOR, MF_SEPARATOR,
+    MF_STRING, SM_CXSMICON, SM_CYSMICON, TPM_BOTTOMALIGN, TPM_RETURNCMD, TPM_RIGHTALIGN,
+    TPM_RIGHTBUTTON, WM_APP, WM_CONTEXTMENU, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NCDESTROY, WM_NULL,
+    WM_RBUTTONUP,
 };
 
 use crate::taskbar_windows::TaskbarAction;
@@ -36,6 +37,8 @@ const MENU_SHOW_HIDE: usize = 41001;
 const MENU_PLAY_PAUSE: usize = 41002;
 const MENU_PREVIOUS: usize = 41003;
 const MENU_NEXT: usize = 41004;
+const MENU_LYRICS: usize = 41006;
+const MENU_LOCK: usize = 41007;
 const MENU_EXIT: usize = 41005;
 
 pub const INITIALIZATION_SCRIPT: &str = r#"
@@ -58,6 +61,7 @@ static CLOSE_TO_TRAY: AtomicBool = AtomicBool::new(true);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TrayAction {
+    Lyrics(&'static str),
     Show,
     ToggleVisible,
     Player(TaskbarAction),
@@ -84,7 +88,6 @@ impl Default for DesktopSettingsState {
 struct SystemTray {
     hwnd: HWND,
     icon: HICON,
-    own_icon: bool,
     taskbar_created_msg: u32,
     proxy: EventLoopProxy<DesktopEvent>,
 }
@@ -135,22 +138,19 @@ pub fn install(hwnd: isize, proxy: EventLoopProxy<DesktopEvent>) -> Result<(), S
         return Err("window handle is null".into());
     }
     let hwnd = HWND(hwnd as *mut core::ffi::c_void);
-    let (icon, own_icon) = load_tray_icon();
+    let icon = load_tray_icon().map_err(|err| format!("Cannot load MusicDL tray icon: {err}"))?;
     let taskbar_created_msg = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
 
     let tray = SystemTray {
         hwnd,
         icon,
-        own_icon,
         taskbar_created_msg,
         proxy,
     };
 
     unsafe {
         if !SetWindowSubclass(hwnd, Some(tray_window_proc), TRAY_SUBCLASS_ID, 0).as_bool() {
-            if own_icon && !icon.is_invalid() {
-                let _ = DestroyIcon(icon);
-            }
+            let _ = DestroyIcon(icon);
             return Err("SetWindowSubclass(tray) failed".into());
         }
     }
@@ -158,14 +158,27 @@ pub fn install(hwnd: isize, proxy: EventLoopProxy<DesktopEvent>) -> Result<(), S
     if let Err(err) = add_tray_icon(hwnd, icon) {
         unsafe {
             let _ = RemoveWindowSubclass(hwnd, Some(tray_window_proc), TRAY_SUBCLASS_ID);
-            if own_icon && !icon.is_invalid() {
-                let _ = DestroyIcon(icon);
-            }
+            let _ = DestroyIcon(icon);
         }
         return Err(err);
     }
 
     TRAY.with(|slot| {
+        use windows::Win32::UI::Input::KeyboardAndMouse::*;
+        for (id, key) in [(MENU_LYRICS, VK_L), (MENU_LOCK, VK_K)] {
+            if unsafe {
+                RegisterHotKey(
+                    hwnd,
+                    id as i32,
+                    MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
+                    key.0 as u32,
+                )
+            }
+            .is_err()
+            {
+                eprintln!("Lyrics shortcut unavailable: {id}");
+            }
+        }
         *slot.borrow_mut() = Some(tray);
     });
     Ok(())
@@ -180,35 +193,78 @@ pub fn shutdown() {
 }
 
 fn cleanup_tray(tray: SystemTray) {
+    unsafe {
+        use windows::Win32::UI::Input::KeyboardAndMouse::UnregisterHotKey;
+        for id in [MENU_LYRICS, MENU_LOCK] {
+            let _ = UnregisterHotKey(tray.hwnd, id as i32);
+        }
+    }
     remove_tray_icon(tray.hwnd);
     unsafe {
         let _ = RemoveWindowSubclass(tray.hwnd, Some(tray_window_proc), TRAY_SUBCLASS_ID);
-        if tray.own_icon && !tray.icon.is_invalid() {
-            let _ = DestroyIcon(tray.icon);
-        }
+        let _ = DestroyIcon(tray.icon);
     }
 }
 
-fn load_tray_icon() -> (HICON, bool) {
+fn project_icon(width: i32, height: i32) -> windows::core::Result<HICON> {
+    // Windows accepts a PNG directly as an icon resource. Share the main window's artwork.
     unsafe {
-        if let Ok(module) = GetModuleHandleW(PCWSTR::null()) {
-            let hinst = HINSTANCE(module.0);
-            if let Ok(handle) = LoadImageW(
-                hinst,
+        CreateIconFromResourceEx(
+            crate::ICON_DATA,
+            true,
+            0x0003_0000,
+            width,
+            height,
+            LR_DEFAULTCOLOR,
+        )
+    }
+}
+
+fn load_tray_icon() -> windows::core::Result<HICON> {
+    unsafe {
+        let width = GetSystemMetrics(SM_CXSMICON).max(16);
+        let height = GetSystemMetrics(SM_CYSMICON).max(16);
+        project_icon(width, height).or_else(|_| {
+            // Fall back to the project's ICO embedded by build.rs. Both paths return owned icons.
+            let module = GetModuleHandleW(PCWSTR::null())?;
+            let handle = LoadImageW(
+                HINSTANCE(module.0),
                 PCWSTR(1usize as *const u16),
                 IMAGE_ICON,
-                16,
-                16,
+                width,
+                height,
                 LR_DEFAULTCOLOR,
-            ) {
-                let icon = HICON(handle.0);
-                if !icon.is_invalid() {
-                    return (icon, true);
-                }
-            }
+            )?;
+            Ok(HICON(handle.0))
+        })
+    }
+}
+
+#[test]
+fn tray_uses_project_png_at_small_icon_sizes() {
+    use windows::Win32::Graphics::Gdi::{DeleteObject, GetObjectW, BITMAP};
+    use windows::Win32::UI::WindowsAndMessaging::{GetIconInfo, ICONINFO};
+    for size in [16, 20, 24, 32] {
+        let icon = project_icon(size, size).unwrap();
+        let mut info = ICONINFO::default();
+        let mut bitmap = BITMAP::default();
+        unsafe {
+            let result = GetIconInfo(icon, &mut info);
+            DestroyIcon(icon).unwrap();
+            result.unwrap();
+            let bytes = GetObjectW(
+                info.hbmColor,
+                std::mem::size_of::<BITMAP>() as i32,
+                Some(std::ptr::from_mut(&mut bitmap).cast()),
+            );
+            let _ = DeleteObject(info.hbmColor);
+            let _ = DeleteObject(info.hbmMask);
+            assert!(bytes > 0);
         }
-        let fallback = LoadIconW(HINSTANCE::default(), IDI_APPLICATION).unwrap_or_default();
-        (fallback, false)
+        assert_eq!(
+            (bitmap.bmWidth, bitmap.bmHeight, bitmap.bmBitsPixel),
+            (size, size, 32)
+        );
     }
 }
 
@@ -229,7 +285,12 @@ fn add_tray_icon(hwnd: HWND, icon: HICON) -> Result<(), String> {
         ..Default::default()
     };
 
-    let ok = unsafe { Shell_NotifyIconW(NIM_ADD, &data).as_bool() };
+    // Explorer may broadcast TaskbarCreated more than once. Reuse the (HWND,
+    // icon ID) entry when it survived; only add it if it is actually missing.
+    let ok = unsafe {
+        Shell_NotifyIconW(NIM_MODIFY, &data).as_bool()
+            || Shell_NotifyIconW(NIM_ADD, &data).as_bool()
+    };
     if !ok {
         return Err("Shell_NotifyIconW(NIM_ADD) failed".into());
     }
@@ -265,6 +326,18 @@ fn show_context_menu(hwnd: HWND, proxy: &EventLoopProxy<DesktopEvent>) {
         let _ = AppendMenuW(menu, MF_STRING, MENU_PREVIOUS, w!("上一首"));
         let _ = AppendMenuW(menu, MF_STRING, MENU_NEXT, w!("下一首"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            MENU_LYRICS,
+            w!("显示 / 隐藏桌面歌词    Ctrl+Alt+L"),
+        );
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            MENU_LOCK,
+            w!("锁定 / 解锁歌词    Ctrl+Alt+K"),
+        );
         let _ = AppendMenuW(menu, MF_STRING, MENU_EXIT, w!("退出 music-dl"));
 
         let mut pt = POINT::default();
@@ -288,6 +361,8 @@ fn show_context_menu(hwnd: HWND, proxy: &EventLoopProxy<DesktopEvent>) {
             MENU_PLAY_PAUSE => Some(TrayAction::Player(TaskbarAction::Toggle)),
             MENU_PREVIOUS => Some(TrayAction::Player(TaskbarAction::Previous)),
             MENU_NEXT => Some(TrayAction::Player(TaskbarAction::Next)),
+            MENU_LYRICS => Some(TrayAction::Lyrics("toggle")),
+            MENU_LOCK => Some(TrayAction::Lyrics("lock")),
             MENU_EXIT => Some(TrayAction::Exit),
             _ => None,
         };
@@ -305,6 +380,21 @@ unsafe extern "system" fn tray_window_proc(
     _uid: usize,
     _ref_data: usize,
 ) -> LRESULT {
+    if msg == windows::Win32::UI::WindowsAndMessaging::WM_HOTKEY
+        && matches!(wparam.0, MENU_LYRICS | MENU_LOCK)
+    {
+        TRAY.with(|slot| {
+            if let Some(tray) = slot.borrow().as_ref() {
+                let cmd = if wparam.0 == MENU_LOCK {
+                    "lock"
+                } else {
+                    "toggle"
+                };
+                let _ = tray.proxy.send_event(DesktopEvent::Lyrics(cmd.into()));
+            }
+        });
+        return LRESULT(0);
+    }
     if msg == WM_NCDESTROY {
         shutdown();
         return DefSubclassProc(hwnd, msg, wparam, lparam);
@@ -384,9 +474,8 @@ fn sync_windows_autostart(enabled: bool, start_minimized: bool) -> Result<(), St
             .encode_wide()
             .chain(std::iter::once(0))
             .collect();
-        let bytes = unsafe {
-            std::slice::from_raw_parts(wide.as_ptr() as *const u8, wide.len() * 2)
-        };
+        let bytes =
+            unsafe { std::slice::from_raw_parts(wide.as_ptr() as *const u8, wide.len() * 2) };
         let set_status = unsafe { RegSetValueExW(key, w!("go-music-dl"), 0, REG_SZ, Some(bytes)) };
         if set_status.is_err() {
             Err(format!("RegSetValueExW failed: {:?}", set_status))
