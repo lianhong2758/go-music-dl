@@ -2,7 +2,7 @@
 
 ## 构建
 
-使用 Android Studio 打开 `desktop_app/kotlin`，或在**仓库根目录**使用下列脚本。需要 JDK 21、Go（见 `go.mod`）、Git、Android SDK Platform 35、Build Tools 36.0.0、NDK 28.2.13676358。设置 `JAVA_HOME` 和 `ANDROID_HOME`，也可以在本工程的 `local.properties` 配置 SDK 路径。
+使用 Android Studio 打开 `desktop_app/android`，或在**仓库根目录**使用下列脚本。需要 JDK 21、Go（见 `go.mod`）、Git、Android SDK Platform 35、Build Tools 36.0.0、NDK 28.2.13676358。设置 `JAVA_HOME` 和 `ANDROID_HOME`，也可以在本工程的 `local.properties` 配置 SDK 路径。
 
 ```bat
 package_app.bat debug arm64-v8a full
@@ -11,11 +11,11 @@ package_app.bat release all full
 ```
 
 ```bash
-bash package_app.sh android debug arm64-v8a full
-bash package_app.sh android release all full
+bash desktop_app/android/gradlew -p desktop_app/android -Pabi=arm64-v8a -PwithFFmpeg=true exportDebugApks
+bash desktop_app/android/gradlew -p desktop_app/android -Pabi=all -PwithFFmpeg=true exportReleaseApks
 ```
 
-两个入口使用相同的 Gradle `exportDebugApks` / `exportReleaseApks` 任务。参数按顺序为：
+Windows 脚本和 GitHub Actions 使用相同的 Gradle `exportDebugApks` / `exportReleaseApks` 任务。`package_app.bat` 的参数按顺序为：
 
 | 参数 | 可选值 | 默认 |
 | --- | --- | --- |
@@ -26,11 +26,11 @@ bash package_app.sh android release all full
 - Android 8.0+。调试包 ID 为 `com.musicdl.app.util.debug`，正式包为 `com.musicdl.app.util`。`all` 导出 `music-dl.apk`（armeabi-v7a、arm64-v8a、x86、x86_64）、`music-dl_arm64-v8a.apk` 和 `music-dl_x86_64.apk`。精简包前缀为 `music-dl-lite`。默认输出到仓库根目录；可设置 `APK_OUTPUT_DIR`，相对路径从仓库根目录计算。
 - `APP_VERSION` 默认 `1.0.0`；`BUILD_NUMBER` 或 `-PbuildNumber` 指定正整数版本码，默认取 Git 提交数。`versionName` 为 `APP_VERSION.BUILD_NUMBER`。使用浅克隆时建议显式传入构建号。
 - 正式导出需配置 `ANDROID_KEYSTORE_FILE`（绝对路径或仓库根目录相对路径）、`ANDROID_KEYSTORE_PASSWORD`。多别名或独立密码可配置 `ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`。密码通过环境变量传给 `apksigner`，不会拼入命令行。直接运行 `assembleRelease` 仍然生成未签名 APK。
-- Gradle 按 ABI 交叉编译 Go 后端，根据固定 SHA-256 从项目 v1.1.9 发布包提取 FFmpeg、FFprobe 和 libc++。下载失败自动重试，校验通过才替换缓存。离线构建前将对应原始 APK 放到 `desktop_app/kotlin/build/ffmpeg/arm64-v8a.apk`、`x86_64.apk` 或 `all.apk`。`clean` 会清除此缓存。
+- Gradle 按 ABI 交叉编译 Go 后端，根据固定 SHA-256 从项目 v1.1.9 发布包提取 FFmpeg、FFprobe 和 libc++。下载失败自动重试，校验通过才替换缓存。离线构建前将对应原始 APK 放到 `desktop_app/android/build/ffmpeg/arm64-v8a.apk`、`x86_64.apk` 或 `all.apk`。`clean` 会清除此缓存。
 - `lite` 不下载 FFmpeg。可用 `FULL_APK_URL` 或 `-PfullApkUrl` 指定完整 APK 的 HTTPS 直链，交给系统下载和安装；两者应具有相同包名及签名，且完整版版本号不低于精简版。
 - **GitHub Actions**：单独运行 `Android APK` 可选择架构与版本，导出调试包。正式发布由 `release.yml` 调用，使用 `release` 环境的 `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD` 和可选的别名、密钥密码。正式包和调试包都会检查签名、ABI、Go 后端及工具库。
 
-只需 Android Studio 默认的 ARM64 调试构建时，可在 `desktop_app/kotlin` 下执行 `gradlew.bat assembleDebug` 或 `bash gradlew assembleDebug`。直接传 Gradle 参数可使用 `-Pabi=x86_64`、`-Pabi=all`、`-PwithFFmpeg=false`。
+只需 Android Studio 默认的 ARM64 调试构建时，可在 `desktop_app/android` 下执行 `gradlew.bat assembleDebug` 或 `bash gradlew assembleDebug`。直接传 Gradle 参数可使用 `-Pabi=x86_64`、`-Pabi=all`、`-PwithFFmpeg=false`。
 
 ## 启动与下载
 
@@ -48,7 +48,7 @@ bash package_app.sh android release all full
 - `PlaybackService` 使用 Media3 ExoPlayer、MediaSession 和 `mediaPlayback` 类型前台服务。播放队列、进度、循环、随机、倍速与音量由服务管理。音频通过本机 Go 的 `/music/download?…&stream=1` 播放。音频焦点、耳机断开暂停、播放期间的唤醒锁和媒体通知交给 Media3 管理。
 - 通知栏、锁屏和蓝牙耳机使用同一媒体会话；可播放、暂停、切换曲目，支持时可拖动进度。点击通知返回页面。无需扫描蓝牙设备或申请悬浮窗权限。
 - 在网页设置里开启 **锁屏 / 蓝牙歌词** 并保存（默认关闭，沿用原蓝牙歌词选项）。服务独立读取本地 Go 的行级 LRC，按播放位置更新系统媒体标题。关闭网页悬浮歌词不影响锁屏歌词。无歌词时保留曲名。锁屏展示样式、刷新频率与可见性取决于系统和设备。
-- `PlayerBridge` 仅接收当前本地服务源主框架的消息。`native-player.js` 将 APlayer 用作界面，避免双重播放。仅页面可见时周期同步进度，重新进入时优先采用服务内的队列。需要支持文档起始脚本与 WebMessageListener 的 Android System WebView，否则提示升级并回退到网页播放。
+- `PlayerBridge` 仅接收当前本地服务源主框架的消息。与 iOS 共用的 [native-player.js](../shared/native-player.js) 将 APlayer 用作界面，避免双重播放。仅页面可见时周期同步进度，重新进入时优先采用服务内的队列。需要支持文档起始脚本与 WebMessageListener 的 Android System WebView，否则提示升级并回退到网页播放。
 - 正在播放时退到后台或划掉任务，播放不依赖 Activity 或网页定时器。暂停后由 Media3 管理前台状态；清空队列停止播放。此策略不是全天保活，不保障纯下载任务常驻，也不在强制停止或系统杀进程后偷偷重启。进程重启使用原网页保存的播放清单，需手动继续播放。
 
 ## 真机验收

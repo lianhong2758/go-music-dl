@@ -22,7 +22,7 @@ targets:
         excludes: [Info.plist, ios-bridge.js]
       - path: iOS/ios-bridge.js
         buildPhase: resources
-      - path: ../kotlin/src/main/assets/native-player.js
+      - path: ../shared/native-player.js
         buildPhase: resources
     settings:
       base:

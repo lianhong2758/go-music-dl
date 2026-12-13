@@ -1,4 +1,4 @@
-// Run from desktop_app/kotlin after installing jsdom in the ignored build/web-test folder.
+// Run from desktop_app/android after installing jsdom in the ignored build/web-test folder.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -15,7 +15,7 @@ function setup(t) {
   w.XMLHttpRequest = class { open() {} send() {} };
   const out = [];
   w.MusicDLNative = { postMessage(text) { out.push(JSON.parse(text)); } };
-  w.eval(fs.readFileSync('src/main/assets/native-player.js', 'utf8'));
+  w.eval(fs.readFileSync('../shared/native-player.js', 'utf8'));
   w.eval(fs.readFileSync('../../internal/web/templates/static/vendor/aplayer/APlayer.min.js', 'utf8'));
   const source = fs.readFileSync('../../internal/web/templates/static/js/app.js', 'utf8');
   const init = source.slice(source.indexOf('let ap = null;'), source.indexOf('window.ap = ap;') + 15);

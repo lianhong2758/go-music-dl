@@ -1,7 +1,7 @@
 @echo off
 setlocal EnableExtensions DisableDelayedExpansion
 cd /d "%~dp0" || exit /b 1
-set "APP=desktop_app\kotlin"
+set "APP=desktop_app\android"
 set "TASK=exportDebugApks"
 if defined ANDROID_KEYSTORE_FILE set "TASK=exportReleaseApks"
 if /i "%~1"=="debug" set "TASK=exportDebugApks"

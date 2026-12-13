@@ -49,23 +49,40 @@ jobs:
           java-version: '21'
           cache: gradle
           cache-dependency-path: |
-            desktop_app/kotlin/*.gradle.kts
-            desktop_app/kotlin/gradle/wrapper/gradle-wrapper.properties
+            desktop_app/android/*.gradle.kts
+            desktop_app/android/gradle/wrapper/gradle-wrapper.properties
       - uses: android-actions/setup-android@v3
         with:
           packages: 'platform-tools platforms;android-35 build-tools;36.0.0 ndk;28.2.13676358'
       - uses: actions/cache@v4
         if: env.EDITION == 'full'
         with:
-          path: desktop_app/kotlin/build/ffmpeg/${{ env.ABI }}.apk
-          key: android-ffmpeg-${{ env.ABI }}-${{ hashFiles('desktop_app/kotlin/build.gradle.kts') }}
+          path: desktop_app/android/build/ffmpeg/${{ env.ABI }}.apk
+          key: android-ffmpeg-${{ env.ABI }}-${{ hashFiles('desktop_app/android/build.gradle.kts') }}
+      - name: Set app version from release tag
+        shell: bash
+        run: |
+          if [[ $GITHUB_REF =~ ^refs/tags/v([0-9]+\.[0-9]+\.[0-9]+)([-+].*)?$ ]]; then
+            echo "APP_VERSION=${BASH_REMATCH[1]}" >> "$GITHUB_ENV"
+          fi
       - name: Export debug APKs
         if: ${{ !inputs.signed }}
         env:
           FULL_APK_URL: ${{ inputs.full_apk_url }}
-        run: bash package_app.sh android debug "$ABI" "$EDITION"
+        working-directory: desktop_app/android
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$EDITION" in
+            full) ffmpeg=true ;;
+            lite) ffmpeg=false ;;
+            *) echo "Invalid edition: $EDITION" >&2; exit 2 ;;
+          esac
+          bash gradlew --no-daemon "-Pabi=$ABI" "-PwithFFmpeg=$ffmpeg" exportDebugApks
       - name: Export signed release APKs
         if: inputs.signed
+        working-directory: desktop_app/android
+        shell: bash
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -80,7 +97,7 @@ jobs:
           trap 'rm -f -- "$ANDROID_KEYSTORE_FILE"' EXIT
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$ANDROID_KEYSTORE_FILE"
           unset ANDROID_KEYSTORE_BASE64
-          bash package_app.sh android release all full
+          bash gradlew --no-daemon -Pabi=all -PwithFFmpeg=true exportReleaseApks
       - uses: actions/upload-artifact@v4
         with:
           name: music-dl-android-apk

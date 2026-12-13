@@ -223,7 +223,7 @@ TUI 常用按键：
 
 #### Android
 
-需要 JDK 21、Go、Android SDK Platform 35、Build Tools 36.0.0、NDK 28.2.13676358。设置 `JAVA_HOME`、`ANDROID_HOME`，将 Go 和 Git 加入 PATH。详见 [Android 构建说明](desktop_app/kotlin/README.md)。
+需要 JDK 21、Go、Android SDK Platform 35、Build Tools 36.0.0、NDK 28.2.13676358。设置 `JAVA_HOME`、`ANDROID_HOME`，将 Go 和 Git 加入 PATH。详见 [Android 构建说明](desktop_app/android/README.md)。
 
 ```bat
 :: Windows：单架构调试包，或带签名的正式发布包
@@ -233,8 +233,8 @@ package_app.bat release all full
 
 ```bash
 # Linux / macOS / Git Bash
-bash package_app.sh android debug x86_64 lite
-bash package_app.sh android release all full
+bash desktop_app/android/gradlew -p desktop_app/android -Pabi=x86_64 -PwithFFmpeg=false exportDebugApks
+bash desktop_app/android/gradlew -p desktop_app/android -Pabi=all -PwithFFmpeg=true exportReleaseApks
 ```
 
 `all full` 输出 `music-dl.apk`（四种 ABI）、`music-dl_arm64-v8a.apk` 和 `music-dl_x86_64.apk`。默认内置 FFmpeg 和 FFprobe；`lite` 精简版单独命名。正式签名需要 `ANDROID_KEYSTORE_FILE` 和 `ANDROID_KEYSTORE_PASSWORD`。GitHub 单独手动构建只生成调试包，正式发布使用 `release` 环境的 `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`。
@@ -257,9 +257,9 @@ package_ios.bat all main
 **Mac 本地**：安装 Xcode、XcodeGen 和 Go 后执行：
 
 ```bash
-bash package_app.sh ios device      # 真机未签名 IPA
-bash package_app.sh ios simulator   # 模拟器 .app 压缩包
-bash package_app.sh ios archive     # 本机使用自己的证书签名导出
+bash desktop_app/apple/Scripts/build-ios.sh device      # 真机未签名 IPA
+bash desktop_app/apple/Scripts/build-ios.sh simulator   # 模拟器 .app 压缩包
+bash desktop_app/apple/Scripts/build-ios.sh archive     # 本机使用自己的证书签名导出
 ```
 
 产物位于 `desktop_app/apple/build/`。GitHub 发布的 `music-dl-ios-unsigned.ipa` **需要签名后才能安装**。本地签名参数及各模式见 [iOS 构建说明](desktop_app/apple/README.md)。
@@ -434,8 +434,9 @@ go-music-dl/
 │       └── videogen.go    # 视频生成后端支持
 ├── desktop/               # 桌面应用 (Rust + Tao/Wry)
 ├── desktop_go/            # 桌面应用 (Go + webview2 )
-├── desktop_app/kotlin/    # Android 应用 (Kotlin + Media3 + WebView + Go)
+├── desktop_app/android/   # Android 应用 (Kotlin + Media3 + WebView + Go)
 ├── desktop_app/apple/     # iOS 应用 (SwiftUI + AVPlayer + WKWebView + Go)
+├── desktop_app/shared/    # Android 与 iOS 共用的播放器桥接脚本
 ├── data/                  # 数据目录，Docker 首次启动时自动创建
 │   ├── downloads/         # 下载的音乐文件
 │   ├── video_output/      # 生成的视频文件
@@ -452,7 +453,6 @@ go-music-dl/
 ├── package_go.bat         # 构建Go桌面程序脚本
 ├── package_app.bat        # Windows Android 打包入口
 ├── package_ios.bat        # Windows 触发 iOS 远程构建
-├── package_app.sh         # Android / iOS 打包入口
 ├── run.bat                # Go Music DL - 启动脚本 (Windows)
 └── run.sh                 # Go Music DL - 启动脚本 (Linux/macOS)
 ```

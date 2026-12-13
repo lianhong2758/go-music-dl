@@ -66,6 +66,7 @@ android {
     buildTypes.named("debug") { applicationIdSuffix = ".debug" }
     buildFeatures { buildConfig = true }
     sourceSets["main"].apply {
+        assets.directories.add(project.file("../shared").absolutePath)
         res.directories.add(generated.get().dir("icons").asFile.absolutePath)
         jniLibs.directories.add(generated.get().dir("goLibs/$abi").asFile.absolutePath)
         if (withFFmpeg) jniLibs.directories.add(generated.get().dir("ffmpegLibs/$abi").asFile.absolutePath)

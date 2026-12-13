@@ -17,6 +17,13 @@ jobs:
   ios:
     runs-on: macos-15
     timeout-minutes: 60
+    env:
+      TARGET: ${{ inputs.target || 'device' }}
+      GOWORK: 'off'
+    defaults:
+      run:
+        shell: bash
+        working-directory: desktop_app/apple
     steps:
       - uses: actions/checkout@v4
         with:
@@ -27,10 +34,60 @@ jobs:
           go-version-file: go.mod
       - name: Install XcodeGen
         run: brew install xcodegen
-      - name: Package iPhone and iPad app
-        env:
-          TARGET: ${{ inputs.target || 'device' }}
-        run: bash package_app.sh ios "$TARGET"
+      - name: Compile Go backend and create XCFramework
+        run: |
+          set -euo pipefail
+          case "$TARGET" in device|simulator|all) ;; *) exit 2 ;; esac
+          out="$PWD/build"
+          slice() {
+            local sdk=$1 arch=$2 target=$3 sdkroot flags
+            sdkroot=$(xcrun --sdk "$sdk" --show-sdk-path)
+            flags="-isysroot \"$sdkroot\" -target $target"
+            mkdir -p "$out/$target"
+            GOOS=ios GOARCH="$arch" CGO_ENABLED=1 \
+              CC="$(xcrun --sdk "$sdk" --find clang)" \
+              CGO_CFLAGS="$flags" CGO_LDFLAGS="$flags" \
+              go build -mod=readonly -trimpath -buildmode=c-archive -ldflags=-w \
+                -o "$out/$target/libMusicDLCore.a" ./Backend
+          }
+          libraries=()
+          if [[ $TARGET != simulator ]]; then
+            slice iphoneos arm64 arm64-apple-ios16.0
+            libraries+=(-library "$out/arm64-apple-ios16.0/libMusicDLCore.a" -headers "$PWD/Headers")
+          fi
+          if [[ $TARGET != device ]]; then
+            slice iphonesimulator arm64 arm64-apple-ios16.0-simulator
+            slice iphonesimulator amd64 x86_64-apple-ios16.0-simulator
+            # Only simulator slices belong in the same fat archive.
+            mkdir -p "$out/simulator"
+            xcrun lipo -create "$out/arm64-apple-ios16.0-simulator/libMusicDLCore.a" \
+              "$out/x86_64-apple-ios16.0-simulator/libMusicDLCore.a" -output "$out/simulator/libMusicDLCore.a"
+            libraries+=(-library "$out/simulator/libMusicDLCore.a" -headers "$PWD/Headers")
+          fi
+          xcodebuild -create-xcframework "${libraries[@]}" -output "$out/MusicDLCore.xcframework"
+      - name: Generate project and package iPhone and iPad app
+        run: |
+          set -euo pipefail
+          version=1.0.0
+          if [[ $GITHUB_REF =~ ^refs/tags/v([0-9]+\.[0-9]+\.[0-9]+)([-+].*)?$ ]]; then
+            version=${BASH_REMATCH[1]}
+          fi
+          number=$(git rev-list --count HEAD)
+          xcodegen generate --spec project.yml
+          out="$PWD/build"
+          args=(-project MusicDL.xcodeproj -scheme MusicDL-iOS -derivedDataPath "$out/DerivedData"
+                "CURRENT_PROJECT_VERSION=$number" "MARKETING_VERSION=$version" CODE_SIGNING_ALLOWED=NO)
+          products="$out/DerivedData/Build/Products"
+          if [[ $TARGET != device ]]; then
+            xcodebuild "${args[@]}" -configuration Debug -destination 'generic/platform=iOS Simulator' ONLY_ACTIVE_ARCH=NO build
+            ditto -c -k --keepParent "$products/Debug-iphonesimulator/MusicDL.app" "$out/music-dl-ios-simulator.zip"
+          fi
+          if [[ $TARGET != simulator ]]; then
+            xcodebuild "${args[@]}" -configuration Release -destination 'generic/platform=iOS' build
+            mkdir -p "$out/Payload"
+            ditto "$products/Release-iphoneos/MusicDL.app" "$out/Payload/MusicDL.app"
+            ditto -c -k --norsrc --keepParent "$out/Payload" "$out/music-dl-ios-unsigned.ipa"
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: music-dl-ios
