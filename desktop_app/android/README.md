@@ -32,7 +32,7 @@ Windows 脚本和 GitHub Actions 使用相同的 Gradle `exportDebugApks` / `exp
 - 正式导出需配置 `ANDROID_KEYSTORE_FILE`（绝对路径或仓库根目录相对路径）、`ANDROID_KEYSTORE_PASSWORD`。多别名或独立密码可配置 `ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`。密码通过环境变量传给 `apksigner`，不会拼入命令行。直接运行 `assembleRelease` 仍然生成未签名 APK。
 - Gradle 按 ABI 交叉编译 Go 后端，根据固定 SHA-256 从项目 v1.1.9 发布包提取 FFmpeg、FFprobe 和 libc++。下载失败自动重试，校验通过才替换缓存。离线构建前将对应原始 APK 放到 `desktop_app/android/build/ffmpeg/arm64-v8a.apk`、`x86_64.apk` 或 `all.apk`。`clean` 会清除此缓存。
 - `lite` 不下载 FFmpeg。可用 `FULL_APK_URL` 或 `-PfullApkUrl` 指定完整 APK 的 HTTPS 直链，交给系统下载和安装；两者应具有相同包名及签名，且完整版版本号不低于精简版。
-- **GitHub Actions**：单独运行 `Android APK` 可选择架构与版本，导出调试包。正式发布由 `release.yml` 调用，使用 `release` 环境的 `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD` 和可选的别名、密钥密码。正式包和调试包都会检查签名、ABI、Go 后端及工具库。
+- **GitHub Actions**：单独运行 `Android APK` 可选择架构与版本，导出调试包。正式发布由 `release.yml` 调用，使用 `release` 环境的 `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD` 和可选的别名、密钥密码。正式包和调试包都会检查签名、ABI、Go 后端及工具库。 缺少签名文件或密码时，CI 会发布带 `-debug.apk` 后缀的调试包，包名以 `.debug` 结尾，不能覆盖正式版。
 
 只需 Android Studio 默认的 ARM64 调试构建时，可在 `desktop_app/android` 下执行 `gradlew.bat assembleDebug` 或 `bash gradlew assembleDebug`。直接传 Gradle 参数可使用 `-Pabi=x86_64`、`-Pabi=all`、`-PwithFFmpeg=false`。
 

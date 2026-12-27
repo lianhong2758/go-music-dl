@@ -257,7 +257,7 @@ bash desktop_app/android/gradlew -p desktop_app/android -Pabi=x86_64 -PwithFFmpe
 bash desktop_app/android/gradlew -p desktop_app/android -Pabi=all -PwithFFmpeg=true exportReleaseApks
 ```
 
-`all full` 输出 `music-dl.apk`（四种 ABI）、`music-dl_arm64-v8a.apk` 和 `music-dl_x86_64.apk`。默认内置 FFmpeg 和 FFprobe；`lite` 精简版单独命名。正式签名需要 `ANDROID_KEYSTORE_FILE` 和 `ANDROID_KEYSTORE_PASSWORD`。GitHub 单独手动构建只生成调试包，正式发布使用 `release` 环境的 `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`。
+`all full` 输出 `music-dl.apk`（四种 ABI）、`music-dl_arm64-v8a.apk` 和 `music-dl_x86_64.apk`。默认内置 FFmpeg 和 FFprobe；`lite` 精简版单独命名。正式签名需要 `ANDROID_KEYSTORE_FILE` 和 `ANDROID_KEYSTORE_PASSWORD`。GitHub 单独手动构建只生成调试包，正式发布使用 `release` 环境的 `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`。 缺少签名文件或密码时，CI 会发布带 `-debug.apk` 后缀的调试包，包名以 `.debug` 结尾，不能覆盖正式版。
 
 #### iOS / iPadOS
 

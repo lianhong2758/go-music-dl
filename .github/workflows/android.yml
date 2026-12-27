@@ -79,7 +79,7 @@ jobs:
             *) echo "Invalid edition: $EDITION" >&2; exit 2 ;;
           esac
           bash gradlew --no-daemon "-Pabi=$ABI" "-PwithFFmpeg=$ffmpeg" exportDebugApks
-      - name: Export signed release APKs
+      - name: Export release APKs with debug fallback
         if: inputs.signed
         working-directory: desktop_app/android
         shell: bash
@@ -90,14 +90,24 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          : "${ANDROID_KEYSTORE_BASE64:?Missing release keystore}"
-          : "${ANDROID_KEYSTORE_PASSWORD:?Missing keystore password}"
-          ANDROID_KEYSTORE_FILE=$(mktemp "$RUNNER_TEMP/musicdl.XXXXXX")
-          export ANDROID_KEYSTORE_FILE
-          trap 'rm -f -- "$ANDROID_KEYSTORE_FILE"' EXIT
-          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$ANDROID_KEYSTORE_FILE"
+          if [[ -n "${ANDROID_KEYSTORE_PASSWORD:-}" && ! -f "${ANDROID_KEYSTORE_FILE:-}" && -n "${ANDROID_KEYSTORE_BASE64:-}" ]]; then
+            ANDROID_KEYSTORE_FILE=$(mktemp "$RUNNER_TEMP/musicdl.XXXXXX")
+            export ANDROID_KEYSTORE_FILE
+            trap 'rm -f -- "$ANDROID_KEYSTORE_FILE"' EXIT
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$ANDROID_KEYSTORE_FILE"
+          fi
           unset ANDROID_KEYSTORE_BASE64
-          bash gradlew --no-daemon -Pabi=all -PwithFFmpeg=true exportReleaseApks
+          if [[ -f "${ANDROID_KEYSTORE_FILE:-}" && -n "${ANDROID_KEYSTORE_PASSWORD:-}" ]]; then
+            bash gradlew --no-daemon -Pabi=all -PwithFFmpeg=true exportReleaseApks
+          else
+            echo "::warning::Release keystore or password missing. Building debug-signed APKs."
+            unset ANDROID_KEYSTORE_FILE ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD
+            bash gradlew --no-daemon -Pabi=all -PwithFFmpeg=true exportDebugApks
+            # Keep debug builds out of the production update feed.
+            for apk in "$APK_OUTPUT_DIR"/*.apk; do
+              mv -- "$apk" "${apk%.apk}-debug.apk"
+            done
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: music-dl-android-apk
