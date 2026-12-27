@@ -243,7 +243,7 @@ TUI 常用按键：
 
 #### Android
 
-需要 JDK 21、Go、Android SDK Platform 35、Build Tools 36.0.0、NDK 28.2.13676358。设置 `JAVA_HOME`、`ANDROID_HOME`，将 Go 和 Git 加入 PATH。详见 [Android 构建说明](desktop_app/android/README.md)。
+Windows 下运行 `package_app.bat` 会先检查 JDK、Go、Git 和 Android SDK，缺少时自动下载。首次安装可能需要按提示确认 Android SDK 许可。详见 [Android 构建说明](desktop_app/android/README.md)。
 
 ```bat
 :: Windows：单架构调试包，或带签名的正式发布包

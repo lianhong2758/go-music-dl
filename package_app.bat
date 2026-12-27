@@ -19,8 +19,7 @@ if "%TASK%"=="exportReleaseApks" (
     if not exist "%ANDROID_KEYSTORE_FILE%" goto missingKey
     if not defined ANDROID_KEYSTORE_PASSWORD goto missingKey
 )
-if not defined ANDROID_HOME set "ANDROID_HOME=%ANDROID_SDK_ROOT%"
-call "%APP%\gradlew.bat" -p "%APP%" -Pabi=%ABI% -PwithFFmpeg=%FULL% %TASK%
+powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%APP%\build-windows.ps1" -Task "%TASK%" -Abi "%ABI%" -Full "%FULL%"
 exit /b %ERRORLEVEL%
 
 :usage

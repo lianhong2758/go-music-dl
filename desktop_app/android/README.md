@@ -2,7 +2,11 @@
 
 ## 构建
 
-使用 Android Studio 打开 `desktop_app/android`，或在**仓库根目录**使用下列脚本。需要 JDK 21、Go（见 `go.mod`）、Git、Android SDK Platform 35、Build Tools 36.0.0、NDK 28.2.13676358。设置 `JAVA_HOME` 和 `ANDROID_HOME`，也可以在本工程的 `local.properties` 配置 SDK 路径。
+使用 Android Studio 打开 `desktop_app/android`，或在**仓库根目录**使用下列脚本。Windows 64 位系统可直接运行 `package_app.bat`，脚本会在启动 Gradle 前检查环境并安装缺失的工具。
+
+- 优先使用已安装的 JDK 21、满足 `go.mod` 的 Go 和 Git。缺少时下载 Temurin JDK、Go 或 MinGit，校验 SHA-256 后解压到 `%LOCALAPPDATA%\MusicDL\toolchains`。后续构建复用缓存，不改系统环境变量。
+- SDK 优先读取本目录 `local.properties` 的 `sdk.dir`，也可设置 `ANDROID_HOME` 或 `ANDROID_SDK_ROOT`。未找到现有 SDK 时默认安装到 `%LOCALAPPDATA%\Android\Sdk`。脚本按 `build.gradle.kts` 检查 Platform、Build Tools、NDK 和 platform-tools，仅缺少组件时才调用 `sdkmanager`，没有命令行工具时也会自动下载。若出现许可提示，请阅读后自行确认。
+- 首次构建需要联网并预留足够磁盘空间。Gradle Wrapper 自动下载 Gradle。正式签名仍需自行提供密钥。直接使用 Android Studio 或 Gradle 时需自行配置 JDK 21、Go、Git 和 Android SDK。
 
 ```bat
 package_app.bat debug arm64-v8a full

@@ -11,7 +11,7 @@
 
 两个场景各使用 1,000 条去重记录。预检命中真实文件时还会执行文件系统检查。结果会受命中率、磁盘和 NAS 延迟影响。累计分配量与峰值内存是不同指标。这组数字不能推算在线搜索、下载带宽、转码或整站加速比。
 
-复测命令如下。比较旧版时，在单独的基线副本中加入相同的 [基准文件](../internal/web/download_performance_test.go)，保持 Go 依赖、工作区和硬件一致。
+复测命令如下。比较旧版时，在单独的基线副本中加入相同的 [基准文件](https://github.com/guohuiyuan/go-music-dl/blob/4c9828b583ccb2403e7e487e3462363b3ceb603a/internal/web/download_performance_test.go)，保持 Go 依赖、工作区和硬件一致。
 
 ```sh
 go test ./internal/web -run '^$' -bench '^BenchmarkDownloadAPI$' -benchmem -benchtime=500ms -count=3

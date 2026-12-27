@@ -32,3 +32,16 @@ test_import.txt
 sync_and_pr.bat
 docker/
 tmp/
+
+# Test sources and fixtures
+*_test.go
+*_test.m
+*.test.cjs
+*.test.js
+*.test.mjs
+*.test.ts
+*Test.kt
+*Test.java
+testdata/
+src/test/
+src/androidTest/

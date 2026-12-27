@@ -14,7 +14,6 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer:$media3")
     implementation("androidx.media3:media3-session:$media3")
     implementation("androidx.webkit:webkit:1.12.1")
-    testImplementation("junit:junit:4.13.2")
 }
 
 val abi = providers.gradleProperty("abi").getOrElse("arm64-v8a")
