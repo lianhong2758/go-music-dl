@@ -140,18 +140,22 @@ val prepareFFmpeg = tasks.register("prepareFFmpeg") {
         if (!valid(archive)) {
             check(!offline) { "Missing verified FFmpeg cache: $archive (SHA-256 $digest)" }
             archive.parentFile.mkdirs()
-            val url = URI("https://api.github.com/repos/guohuiyuan/go-music-dl/releases/assets/$asset")
+            // Public release downloads do not consume the runner's REST API quota.
+            val apk = if (abi == "all") "music-dl.apk" else "music-dl_$abi.apk"
+            val release = URI("https://github.com/guohuiyuan/go-music-dl/releases/download/v1.1.9/$apk")
+            val apiAsset = URI("https://api.github.com/repos/guohuiyuan/go-music-dl/releases/assets/$asset")
             val part = File.createTempFile("$abi-", ".part", archive.parentFile)
             try {
                 for (attempt in 1..3) {
                     try {
+                        val url = if (attempt == 2) apiAsset else release
                         val connection = url.toURL().openConnection().apply {
                             connectTimeout = 15000
                             readTimeout = 90000
                             setRequestProperty("Accept", "application/octet-stream")
                         }
                         connection.getInputStream().use { input -> part.outputStream().use { input.copyTo(it) } }
-                        check(valid(part)) { "FFmpeg SHA-256 mismatch for $abi (expected $digest)" }
+                        if (!valid(part)) throw IOException("FFmpeg SHA-256 mismatch for $abi (expected $digest)")
                         Files.move(part.toPath(), archive.toPath(), REPLACE_EXISTING)
                         break
                     } catch (e: IOException) {
