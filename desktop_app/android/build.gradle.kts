@@ -1,5 +1,3 @@
-import java.io.IOException
-import java.net.URI
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.security.MessageDigest
@@ -111,23 +109,29 @@ val prepareIcon = tasks.register<Sync>("prepareIcon") {
     into(generated.map { it.dir("icons/drawable-nodpi") })
 }
 
-// Reuse the project's published Android binaries (v1.1.9). Never import its app code.
+// SourceForge Xabe.FFmpeg archives contain the two executables at the ZIP root.
 val prepareFFmpeg = tasks.register("prepareFFmpeg") {
-    val (asset, digest) = when (abi) {
-        "arm64-v8a" -> "837996571" to "a4d3f17883997436092d7902bae546c527f6ff2111b225590655ab85ec853de5"
-        "x86_64" -> "837996572" to "8cc912efa76c7a9f269d84b3075519845db060e661d9a3b65e24e466cf72cbe2"
-        else -> "837996576" to "25f0fbc69a06eee7473b00d8a61afe11b2d9ea13fabb709db23354402a2bac49"
-    }
-    val archive = layout.buildDirectory.file("ffmpeg/$abi.apk").get().asFile
+    val archives = mapOf(
+        "arm64-v8a" to ("arm64" to "e56c3f0ef7bf77be771ad23a4dbc10b3de6cebf8af77d9fc818488cdb6a57ec7"),
+        "armeabi-v7a" to ("arm" to "22df3849470d4e682f556aa51d535b580f7de8fca5ddaac63de69b2f5d1c2b0c"),
+        "x86" to ("x86" to "53c4dc05c68e6d5d90abfaef69c6ef2d7dc5902642db046cd46db86ee6159463"),
+        "x86_64" to ("x86_64" to "d8c92bf3cdf067c259756bc289d5ceb11fb33cec21d690a010a44eb03505a955")
+    )
+    val cache = layout.buildDirectory.dir("ffmpeg/sourceforge").get().asFile
     val output = generated.get().dir("ffmpegLibs/$abi").asFile
-    inputs.property("sha256", digest)
     val offline = gradle.startParameter.isOffline
+    val cxxLibs = abis.associateWith { target ->
+        val triple = if (target == "armeabi-v7a") "arm-linux-androideabi" else targets.getValue(target).second
+        ndk.resolve("toolchains/llvm/prebuilt/$host/sysroot/usr/lib/$triple/libc++_shared.so")
+    }
+    inputs.files(cxxLibs.values)
+    inputs.property("checksums", abis.map { archives.getValue(it).second })
     outputs.dir(output)
     doLast {
-        fun valid(file: File): Boolean {
+        fun verified(file: File, digest: String): Boolean {
             if (!file.isFile) return false
             val hash = MessageDigest.getInstance("SHA-256")
-            file.inputStream().buffered().use { input ->
+            file.inputStream().use { input ->
                 val buffer = ByteArray(65536)
                 while (true) {
                     val n = input.read(buffer)
@@ -137,42 +141,47 @@ val prepareFFmpeg = tasks.register("prepareFFmpeg") {
             }
             return hash.digest().joinToString("") { "%02x".format(it) } == digest
         }
-        if (!valid(archive)) {
-            check(!offline) { "Missing verified FFmpeg cache: $archive (SHA-256 $digest)" }
-            archive.parentFile.mkdirs()
-            val url = URI("https://api.github.com/repos/guohuiyuan/go-music-dl/releases/assets/$asset")
-            val part = File.createTempFile("$abi-", ".part", archive.parentFile)
-            try {
-                for (attempt in 1..3) {
-                    try {
-                        val connection = url.toURL().openConnection().apply {
-                            connectTimeout = 15000
-                            readTimeout = 90000
-                            setRequestProperty("Accept", "application/octet-stream")
-                        }
-                        connection.getInputStream().use { input -> part.outputStream().use { input.copyTo(it) } }
-                        check(valid(part)) { "FFmpeg SHA-256 mismatch for $abi (expected $digest)" }
-                        Files.move(part.toPath(), archive.toPath(), REPLACE_EXISTING)
-                        break
-                    } catch (e: IOException) {
-                        if (attempt == 3) throw e
-                        logger.warn("FFmpeg download failed ($attempt/3), retrying: ${e.message}")
-                        Thread.sleep(2000L * attempt)
+
+        fun download(archive: File, digest: String) {
+            val url = "https://sourceforge.net/projects/xabe-ffmpeg.mirror/files/executables/${archive.name}/download"
+            val part = cache.resolve("${archive.name}.part")
+            for (attempt in 1..6) {
+                logger.lifecycle("Downloading ${archive.name} from SourceForge ($attempt/6)")
+                val status = ProcessBuilder(
+                    "curl", "-q", "-fsSL", "--connect-timeout", "30", "--max-time", "900",
+                    "--speed-limit", "1024", "--speed-time", "60", "--continue-at", "-",
+                    "--output", part.absolutePath, url
+                ).inheritIO().start().waitFor()
+                if (verified(part, digest)) {
+                    Files.move(part.toPath(), archive.toPath(), REPLACE_EXISTING)
+                    return
+                }
+                // A bad full response or a rejected byte range needs a fresh download.
+                if (status == 0 || status == 33 || status == 22) part.delete()
+                if (attempt < 6) Thread.sleep(2000L * attempt)
+            }
+            error("SourceForge download or SHA-256 verification failed: ${archive.name}")
+        }
+
+        cache.mkdirs()
+        for (target in abis) {
+            val (arch, digest) = archives.getValue(target)
+            val archive = cache.resolve("ffmpeg-android-$arch.zip")
+            if (!verified(archive, digest)) {
+                check(!offline) { "Missing verified FFmpeg cache: $archive (SHA-256 $digest)" }
+                download(archive, digest)
+            }
+            val dir = output.resolve(target)
+            dir.mkdirs()
+            ZipFile(archive).use { zip ->
+                for (tool in listOf("ffmpeg", "ffprobe")) {
+                    val entry = requireNotNull(zip.getEntry(tool)) { "Missing $tool in $archive" }
+                    zip.getInputStream(entry).use { input ->
+                        dir.resolve("lib$tool.so").outputStream().use { input.copyTo(it) }
                     }
                 }
-            } finally {
-                part.delete()
             }
-        }
-        ZipFile(archive).use { zip ->
-            for (target in abis) {
-                val dir = output.resolve(target)
-                dir.mkdirs()
-                for (name in listOf("libffmpeg.so", "libffprobe.so", "libc++_shared.so")) {
-                    val entry = requireNotNull(zip.getEntry("lib/$target/$name"))
-                    zip.getInputStream(entry).use { input -> dir.resolve(name).outputStream().use { input.copyTo(it) } }
-                }
-            }
+            cxxLibs.getValue(target).copyTo(dir.resolve("libc++_shared.so"), overwrite = true)
         }
     }
 }

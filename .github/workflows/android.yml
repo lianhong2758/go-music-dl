@@ -57,8 +57,8 @@ jobs:
       - uses: actions/cache@v4
         if: env.EDITION == 'full'
         with:
-          path: desktop_app/android/build/ffmpeg/${{ env.ABI }}.apk
-          key: android-ffmpeg-${{ env.ABI }}-${{ hashFiles('desktop_app/android/build.gradle.kts') }}
+          path: desktop_app/android/build/ffmpeg/sourceforge/*.zip
+          key: android-ffmpeg-sourceforge-${{ env.ABI }}-${{ hashFiles('desktop_app/android/build.gradle.kts') }}
       - name: Set app version from release tag
         shell: bash
         run: |
