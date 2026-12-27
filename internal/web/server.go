@@ -629,7 +629,7 @@ func StartWithOptions(port string, opts StartOptions) {
 // ServeEmbedded takes ownership of an already bound loopback listener. The
 // embedding app supplies request authentication instead of the web login.
 func ServeEmbedded(listener *net.TCPListener, authenticate func(http.Handler) http.Handler) {
-	defer listener.Close()
+	defer func() { _ = listener.Close() }()
 	addr := listener.Addr().(*net.TCPAddr)
 	if !addr.IP.IsLoopback() || authenticate == nil {
 		return
