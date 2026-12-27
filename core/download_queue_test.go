@@ -252,3 +252,89 @@ func TestDownloadQueueClearDoesNotRestoreRemovedTaskOnRestart(t *testing.T) {
 		t.Fatal(count, err)
 	}
 }
+
+func TestDownloadQueueRetryAndCancelIgnoreRemovedTasks(t *testing.T) {
+	q := testDownloadQueue(t)
+	if _, err := q.Enqueue("removed-ops", queueInputs(2)); err != nil {
+		t.Fatal(err)
+	}
+	tasks, _, _, err := q.List(1, 50, "")
+	if err != nil || len(tasks) != 2 {
+		t.Fatalf("list: %d %v", len(tasks), err)
+	}
+	if err := q.db.Model(&DownloadTask{}).Where("id = ?", tasks[0].ID).Updates(map[string]any{
+		"status":  DownloadStatusFailed,
+		"removed": true,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := q.db.Model(&DownloadTask{}).Where("id = ?", tasks[1].ID).Update("removed", true).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	if err := q.Retry(tasks[0].ID); err == nil {
+		t.Fatal("Retry should reject a removed task")
+	}
+	if err := q.Cancel(tasks[1].ID); err == nil {
+		t.Fatal("Cancel should reject a removed task")
+	}
+}
+
+func TestDownloadQueueClaimSkipsRemovedDownloadsAndSyncs(t *testing.T) {
+	q := testDownloadQueue(t)
+	if _, err := q.Enqueue("removed-claim", queueInputs(3)); err != nil {
+		t.Fatal(err)
+	}
+	var tasks []DownloadTask
+	if err := q.db.Order("id ASC").Find(&tasks).Error; err != nil || len(tasks) != 3 {
+		t.Fatalf("tasks: %d %v", len(tasks), err)
+	}
+	if err := q.db.Model(&tasks[0]).Update("removed", true).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := q.db.Model(&tasks[1]).Updates(map[string]any{
+		"removed": true, "status": DownloadStatusSuccess, "sync_queued": true,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	got, err := q.claim()
+	if err != nil || got.ID != tasks[2].ID {
+		t.Fatalf("claim: got %v, %v, want task %d", got, err, tasks[2].ID)
+	}
+	if next, err := q.claim(); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("only removed tasks remain eligible: got %v, %v", next, err)
+	}
+}
+
+func TestDownloadQueueFinishSyncTrimsTrailingSemicolon(t *testing.T) {
+	q := testDownloadQueue(t)
+	if _, err := q.Enqueue("sync-warn", queueInputs(1)); err != nil {
+		t.Fatal(err)
+	}
+	tasks, _, _, err := q.List(1, 50, "")
+	if err != nil || len(tasks) != 1 {
+		t.Fatalf("list: %d %v", len(tasks), err)
+	}
+	task := tasks[0]
+	if err := q.db.Model(&DownloadTask{}).Where("id = ?", task.ID).Updates(map[string]any{
+		"status":       DownloadStatusSuccess,
+		"path":         "/downloads/song.mp3",
+		"warning":      "lyric fallback; WebDAV: timeout",
+		"sync_pending": "audio",
+		"sync_queued":  true,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	task.Warning = "lyric fallback; WebDAV: timeout"
+	task.SyncPending = "audio"
+	if err := q.finishSync(&task, DownloadTaskResult{RemotePath: "/remote/song.mp3"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	updated, err := q.Get(task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.Warning != "lyric fallback" {
+		t.Fatalf("warning = %q, want %q", updated.Warning, "lyric fallback")
+	}
+}

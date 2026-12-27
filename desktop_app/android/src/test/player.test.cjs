@@ -169,7 +169,7 @@ function lyricsPage(t) {
   const { w, source } = ctx;
   ctx.reply({ queue: [song(1)], position: 1100 });
   const script = source.slice(source.indexOf('const KaraokeLyrics ='), source.indexOf('// APlayer Config.'));
-  w.eval('const ap = window.ap, floatingLyricsEnabled = () => true, escapeHTML = String;' + script);
+  w.eval('const ap = window.ap, floatingLyricsEnabled = () => true, playbackLyricsEnabled = floatingLyricsEnabled, escapeHTML = String;' + script);
   w.fetch = async () => ({ ok: true, text: async () => sample });
   let frame = 0, pending = new Map();
   Object.defineProperty(w.document, 'hidden', { value: false, writable: true });

@@ -58,27 +58,24 @@ func configure(support, cache, documents string) (string, error) {
 			return "", err
 		}
 	}
-	// The sandbox UUID may change after an update. Persist only the relative
-	// path, including in queued downloads, never the absolute container path.
-	relative, err := filepath.Rel(support, downloads)
-	if err != nil {
-		return "", err
-	}
-	if err := os.Chdir(support); err != nil {
+	// Upstream resolves iOS download paths relative to Documents.
+	if err := os.Chdir(documents); err != nil {
 		return "", err
 	}
 	for key, value := range map[string]string{
-		"MUSIC_DL_CONFIG_DB":   filepath.Join(support, "settings.db"),
-		"MUSIC_DL_COOKIE_FILE": filepath.Join(support, "cookies.json"),
-		"TMPDIR":               cache,
+		"MUSIC_DL_CONFIG_DB":    filepath.Join(support, "settings.db"),
+		"MUSIC_DL_COOKIE_FILE":  filepath.Join(support, "cookies.json"),
+		"MUSIC_DL_FAVORITES_DB": filepath.Join(support, "data", "favorites.db"),
+		"TMPDIR":                cache,
 	} {
 		if err := os.Setenv(key, value); err != nil {
 			return "", err
 		}
 	}
-	relative = filepath.ToSlash(relative)
+	const relative = "Downloads"
 	if _, err := os.Stat(core.ConfigDBPath()); os.IsNotExist(err) {
 		settings := core.GetWebSettings()
+		settings.DownloadDir = relative
 		settings.DownloadToLocal = true
 		settings.DownloadLyricsToLocal = true
 		restrictSettings(&settings, relative)

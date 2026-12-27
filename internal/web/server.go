@@ -12,6 +12,8 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -44,14 +46,7 @@ type importCollectionMeta struct {
 }
 
 func defaultSourcesForSearchType(searchType string) []string {
-	switch searchType {
-	case "playlist":
-		return core.GetPlaylistSourceNames()
-	case "album":
-		return core.GetAlbumSourceNames()
-	default:
-		return core.GetDefaultSourceNames()
-	}
+	return core.DefaultSourcesForSearchType(searchType)
 }
 
 func collectionLabelForSearchType(searchType string) string {
@@ -118,6 +113,8 @@ func publicWebSettings() core.WebSettings {
 // webSettingsPayload 在公开设置上追加运行时状态（不落库）：本机签名器是否可用及局域网控制状态。
 type webSettingsPayload struct {
 	core.WebSettings
+	AppDownloadDir           string                                `json:"appDownloadDir,omitempty"`
+	IOSFiles                 bool                                  `json:"iosFiles,omitempty"`
 	SodaLocalSignerAvailable bool                                  `json:"sodaLocalSignerAvailable"`
 	AudioQualityChoices      map[string][]model.AudioQualityOption `json:"audioQualityChoices"`
 	AudioQualityOptions      map[string][]model.AudioQualityOption `json:"audioQualityOptions"`
@@ -125,16 +122,20 @@ type webSettingsPayload struct {
 	LanControl               LanControlInfo                        `json:"lanControl"`
 }
 
-func publicWebSettingsPayload() webSettingsPayload {
-	qualityChoices := core.GetAllAudioQualityChoices()
-	qualityOptions, qualityWarnings := core.GetAllAudioQualityOptions()
+// Local reads and saves must not wait for remote music providers to verify cookies.
+func publicWebSettingsPayload(localOnly bool) webSettingsPayload {
 	payload := webSettingsPayload{
 		WebSettings:              publicWebSettings(),
+		IOSFiles:                 runtime.GOOS == "ios",
 		SodaLocalSignerAvailable: core.LocalSodaSignerAvailable(),
-		AudioQualityChoices:      qualityChoices,
-		AudioQualityOptions:      qualityOptions,
-		AudioQualityWarnings:     qualityWarnings,
+		AudioQualityChoices:      core.GetAllAudioQualityChoices(),
 		LanControl:               CurrentLanControlInfo(),
+	}
+	if dir := core.DownloadDirOrDefault(""); filepath.ToSlash(dir) != core.DefaultWebDownloadDir {
+		payload.AppDownloadDir = filepath.ToSlash(dir)
+	}
+	if !localOnly {
+		payload.AudioQualityOptions, payload.AudioQualityWarnings = core.GetAllAudioQualityOptions()
 	}
 	return payload
 }
@@ -407,6 +408,21 @@ func isSearchPageRequest(c *gin.Context) bool {
 	return path == prefix+"/search"
 }
 
+func sourceLabel(source string) string {
+	switch source {
+	case "bilibili":
+		return "哔哩哔哩"
+	case "jamendo":
+		return "Jamendo"
+	case "local-file":
+		return "本地音乐"
+	}
+	if label := core.GetSourceDescription(source); label != "未知音乐源" {
+		return label
+	}
+	return source
+}
+
 func renderIndex(c *gin.Context, songs []model.Song, playlists []model.Playlist, q string, selected []string, errMsg string, searchType string, playlistLink string, colID string, colName string, isLocalColPage bool, collectionKind string, importCollection *importCollectionMeta) {
 	explicitSourceSelection, _ := c.Get("SelectedSourcesExplicit")
 	selectedSourcesExplicit := explicitSourceSelection == true
@@ -419,9 +435,9 @@ func renderIndex(c *gin.Context, songs []model.Song, playlists []model.Playlist,
 		useSelectedSources = true
 	}
 	allSrc := core.GetAllSourceNames()
-	desc := make(map[string]string)
+	desc := map[string]string{"local-file": sourceLabel("local-file")}
 	for _, s := range allSrc {
-		desc[s] = core.GetSourceDescription(s)
+		desc[s] = sourceLabel(s)
 	}
 
 	playlistSupported := make(map[string]bool)
@@ -458,6 +474,10 @@ func renderIndex(c *gin.Context, songs []model.Song, playlists []model.Playlist,
 	topListSources, _ := c.Get("TopListSources")
 	topListCurrent, _ := c.Get("TopListCurrent")
 
+	// Detail results take precedence over the count passed by a cached playlist card.
+	if importCollection != nil && errMsg == "" && len(songs) > 0 {
+		importCollection.TrackCount = len(songs)
+	}
 	settings := core.GetWebSettings()
 	if settings.FilterShortTracks {
 		songs = markPreviewSongs(songs)
@@ -533,9 +553,10 @@ func renderIndex(c *gin.Context, songs []model.Song, playlists []model.Playlist,
 		"AllSources":              allSrc,
 		"DefaultSources":          defaultSourcesForSearchType(searchType),
 		"SongDefaultSources":      core.GetDefaultSourceNames(),
-		"PlaylistDefaultSources":  core.GetPlaylistSourceNames(),
-		"AlbumDefaultSources":     core.GetAlbumSourceNames(),
+		"PlaylistDefaultSources":  defaultSourcesForSearchType("playlist"),
+		"AlbumDefaultSources":     defaultSourcesForSearchType("album"),
 		"SourceDescriptions":      desc,
+		"AuthDisabled":            c.GetBool("AuthDisabled"),
 		"CookieCaptureHints":      cookieCaptureHints(),
 		"Selected":                selected,
 		"SelectedSourcesExplicit": selectedSourcesExplicit,
@@ -617,9 +638,12 @@ func ServeEmbedded(listener *net.TCPListener, authenticate func(http.Handler) ht
 }
 
 func startWithOptions(port string, opts StartOptions, listener net.Listener, wrap func(http.Handler) http.Handler) {
+	if opts.DesktopMode || os.Getenv("MUSIC_DL_DESKTOP_EXE") != "" {
+		core.ConfigureAppDownloads()
+	}
 	RoutePrefix = NormalizeBasePath(opts.BasePath)
 	localDownloadAuthBypass.Store(opts.DisableAuth)
-	core.CM.Load()
+	core.LoadSourceCookies()
 	if !opts.DisableAuth {
 		settings, err := core.GetWebAuthSettings()
 		if err != nil {
@@ -646,6 +670,7 @@ func startWithOptions(port string, opts StartOptions, listener net.Listener, wra
 		"albumID":            songAlbumID,
 		"playlistDetailURL":  playlistDetailURL,
 		"playlistExtraValue": playlistExtraValue,
+		"sourceLabel":        sourceLabel,
 		"tojson": func(v interface{}) string {
 			if v == nil {
 				return ""
@@ -667,9 +692,17 @@ func startWithOptions(port string, opts StartOptions, listener net.Listener, wra
 	})
 
 	videoDir := "data/video_output"
-	_ = os.MkdirAll(videoDir, 0755)
+	_ = os.MkdirAll(videoDir, core.DownloadDirMode())
 
 	api := r.Group(RoutePrefix)
+
+	// 独立「AI 接口需要密钥」：仅保护 /api/ai/* 与 /llms.txt，与全局密码开关互不依赖。
+	// 必须先于 siteAccessRequired 挂载——命中 AI 接口且密钥通过时会打 AITokenBypass 标记。
+	api.Use(aiTokenRequired())
+
+	// 可选「远程访问密码」：开关打开时全站需要管理员登录，关闭时为 no-op。
+	// 必须在任何 api 路由注册前挂载——gin 在注册路由时组合 middleware。
+	api.Use(siteAccessRequired())
 
 	RegisterAIRoutes(api)
 	RegisterRemoteControlRoutes(api)
@@ -686,6 +719,7 @@ func startWithOptions(port string, opts StartOptions, listener net.Listener, wra
 	api.GET("/style.css", func(c *gin.Context) { c.FileFromFS("templates/static/css/style.css", http.FS(templateFS)) })
 	api.GET("/videogen.css", func(c *gin.Context) { c.FileFromFS("templates/static/css/videogen.css", http.FS(templateFS)) })
 	api.GET("/videogen.js", func(c *gin.Context) { c.FileFromFS("templates/static/js/videogen.js", http.FS(templateFS)) })
+	api.GET("/library.js", func(c *gin.Context) { c.FileFromFS("templates/static/js/library.js", http.FS(templateFS)) })
 	api.GET("/app.js", func(c *gin.Context) { c.FileFromFS("templates/static/js/app.js", http.FS(templateFS)) })
 	api.GET("/source-selection.js", func(c *gin.Context) { c.FileFromFS("templates/static/js/source-selection.js", http.FS(templateFS)) })
 	vendorAssets, err := embeddedVendorFS()
@@ -716,15 +750,26 @@ func startWithOptions(port string, opts StartOptions, listener net.Listener, wra
 	})
 
 	api.GET("/settings", func(c *gin.Context) {
-		c.JSON(200, publicWebSettingsPayload())
+		c.JSON(http.StatusOK, publicWebSettingsPayload(c.Query("local") == "1"))
 	})
 	configAPI.POST("/settings", func(c *gin.Context) {
-		var req core.WebSettings
+		// Older clients omit these export preferences.
+		previous := core.GetWebSettings()
+		req := core.WebSettings{
+			GenerateAlbumM3U8:       previous.GenerateAlbumM3U8,
+			LyricSaveFormat:         previous.LyricSaveFormat,
+			DownloadArtistSeparator: previous.DownloadArtistSeparator,
+		}
 		if err := c.ShouldBindJSON(&req); err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid settings payload"})
 			return
 		}
-		previousLAN := core.GetWebSettings().LanControlEnabled
+		// 全局密码开关只能通过带二次密码验证的 /auth/require-auth 改，
+		// 防止普通设置保存绕过密码确认。
+		current := core.GetWebSettings()
+		req.RequireAuth = current.RequireAuth
+		req.AITokenRequired = current.AITokenRequired
+		previousLAN := current.LanControlEnabled
 		if err := core.SaveWebSettings(req); err != nil {
 			status := http.StatusInternalServerError
 			if errors.Is(err, core.ErrInvalidWebSettings) {
@@ -735,7 +780,7 @@ func startWithOptions(port string, opts StartOptions, listener net.Listener, wra
 		}
 		saved := core.GetWebSettings()
 		notifyDesktopSettingsObserver(saved)
-		payload := publicWebSettingsPayload()
+		payload := publicWebSettingsPayload(c.Query("local") == "1")
 		if opts.DesktopMode && saved.LanControlEnabled != previousLAN {
 			payload.LanControl.Listening = saved.LanControlEnabled
 			nextLAN := saved.LanControlEnabled
@@ -753,7 +798,7 @@ func startWithOptions(port string, opts StartOptions, listener net.Listener, wra
 	RegisterCollectionRoutes(api)
 	RegisterLocalMusicRoutes(api)
 	RegisterVideogenRoutes(api, videoDir)
-	RegisterUpdateRoutes(api)
+	RegisterUpdateRoutes(api, opts.DesktopMode || listener != nil)
 
 	queue, err := core.OpenDownloadQueue()
 	if err != nil {
@@ -817,9 +862,11 @@ func embeddedVendorFS() (fs.FS, error) {
 func bindAuthMiddleware(api *gin.RouterGroup, opts StartOptions) *gin.RouterGroup {
 	bindAuthRoutes(api)
 	if opts.DisableAuth {
+		api.Use(func(c *gin.Context) { c.Set("AuthDisabled", true) })
 		return api
 	}
 	configAPI := api.Group("")
 	configAPI.Use(authRequired(core.GetWebAuthSettings))
+	bindSensitiveAuthRoutes(configAPI)
 	return configAPI
 }

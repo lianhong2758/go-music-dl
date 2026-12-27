@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"path/filepath"
 	"strings"
 
 	"github.com/guohuiyuan/go-music-dl/core"
@@ -15,7 +16,10 @@ import (
 const sessionCookie = "MusicDLSession"
 
 func restrictSettings(s *core.WebSettings, downloads string) {
-	s.DownloadDir = downloads
+	// The core validates custom iOS paths relative to Documents on save.
+	if !filepath.IsLocal(s.DownloadDir) {
+		s.DownloadDir = downloads
+	}
 	s.EmbedDownload = false
 	s.VgExportVideo = false
 	s.NormalizePlaybackVolume = false

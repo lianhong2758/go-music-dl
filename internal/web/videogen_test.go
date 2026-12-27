@@ -2,12 +2,16 @@ package web
 
 import (
 	"bytes"
+	"encoding/json"
 	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -134,5 +138,120 @@ func TestCleanupOldRenderSessionsClosesAbandonedEncoder(t *testing.T) {
 	}
 	if _, err := os.Stat(outPath); !os.IsNotExist(err) {
 		t.Fatalf("partial output should be removed, stat err=%v", err)
+	}
+}
+
+func TestMain(m *testing.M) {
+	// Reuse the test executable as a portable FFmpeg stand-in that consumes frames until EOF.
+	if os.Getenv("MUSIC_DL_TEST_RENDER_ENCODER") == "1" {
+		if _, err := io.Copy(io.Discard, os.Stdin); err != nil {
+			os.Exit(1)
+		}
+		return
+	}
+	os.Exit(m.Run())
+}
+
+func TestVideogenInitConcurrentSessions(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	fakeFFmpeg, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MUSIC_DL_TEST_RENDER_ENCODER", "1")
+	t.Setenv("MUSIC_DL_FFMPEG", fakeFFmpeg)
+
+	videoDir := t.TempDir()
+	router := gin.New()
+	RegisterVideogenRoutes(router.Group(RoutePrefix), videoDir)
+
+	initRequest := func(source, id string) *http.Request {
+		t.Helper()
+		var body bytes.Buffer
+		writer := multipart.NewWriter(&body)
+		if err := writer.WriteField("source", source); err != nil {
+			t.Fatalf("write source: %v", err)
+		}
+		if err := writer.WriteField("id", id); err != nil {
+			t.Fatalf("write id: %v", err)
+		}
+		part, err := writer.CreateFormFile("audio_file", "clip.mp3")
+		if err != nil {
+			t.Fatalf("create audio_file: %v", err)
+		}
+		if _, err := part.Write([]byte("fake-audio")); err != nil {
+			t.Fatalf("write audio_file: %v", err)
+		}
+		if err := writer.Close(); err != nil {
+			t.Fatalf("close multipart: %v", err)
+		}
+
+		req := httptest.NewRequest(http.MethodPost, RoutePrefix+"/videogen/init", &body)
+		req.Header.Set("Content-Type", writer.FormDataContentType())
+		return req
+	}
+
+	prefix := strings.Repeat("a", 32)
+	requests := []*http.Request{
+		initRequest("../../evil", "../track*1"),
+		initRequest("../../evil", "../track*1"),
+		initRequest("local", prefix+"01"),
+		initRequest("local", prefix+"02"),
+	}
+	responses := make([]*httptest.ResponseRecorder, len(requests))
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i, req := range requests {
+		wg.Go(func() {
+			<-start
+			responses[i] = httptest.NewRecorder()
+			router.ServeHTTP(responses[i], req)
+		})
+	}
+	close(start)
+	wg.Wait()
+
+	token := regexp.MustCompile(`^[A-Z2-7]{26,}$`)
+	outputName := regexp.MustCompile(`^render_[A-Z2-7]{26,}\.mp4$`)
+	seenIDs := make(map[string]bool)
+	seenPaths := make(map[string]bool)
+	for _, rec := range responses {
+		if rec.Code != http.StatusOK {
+			t.Errorf("POST /videogen/init status = %d, body=%s", rec.Code, rec.Body.String())
+			continue
+		}
+		var resp struct {
+			SessionID string `json:"session_id"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Errorf("decode response: %v", err)
+			continue
+		}
+		sid := resp.SessionID
+		if !token.MatchString(sid) || seenIDs[sid] {
+			t.Errorf("invalid or repeated session ID %q", sid)
+		}
+		seenIDs[sid] = true
+		sessMu.Lock()
+		sess := sessions[sid]
+		sessMu.Unlock()
+		if sess == nil {
+			t.Errorf("session %q missing from sessions map", sid)
+			continue
+		}
+		t.Cleanup(func() {
+			sessMu.Lock()
+			delete(sessions, sid)
+			sessMu.Unlock()
+			abortRenderSession(sess)
+		})
+		if filepath.Dir(sess.OutPath) != videoDir || filepath.Base(sess.OutPath) != sess.OutName || seenPaths[sess.OutPath] {
+			t.Errorf("invalid or repeated output path %q", sess.OutPath)
+		}
+		seenPaths[sess.OutPath] = true
+		if !outputName.MatchString(sess.OutName) || strings.Contains(sess.OutName, sid) {
+			t.Errorf("expected independent random output name, got %q for %q", sess.OutName, sid)
+		}
 	}
 }

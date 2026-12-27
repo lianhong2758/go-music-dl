@@ -74,6 +74,8 @@
 
 <script>
     window.API_ROOT = "{{.Root}}";
+    window.MUSIC_SOURCE_LABELS = {{.SourceDescriptions}};
+    window.MUSIC_AUTH_DISABLED = {{.AuthDisabled}};
     window.sakanaInstance = null;
 
     function initSakanaWidget() {
@@ -84,6 +86,7 @@
 </script>
 
 <script src="{{.Root}}/source-selection.js"></script>
+<script src="{{.Root}}/library.js"></script>
 <script src="{{.Root}}/app.js"></script>
 {{template "videogen_modal" .}}
 <script src="{{.Root}}/videogen.js"></script>

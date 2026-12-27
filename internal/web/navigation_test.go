@@ -20,6 +20,7 @@ func newTestTemplate(t *testing.T) *template.Template {
 		"albumID":            songAlbumID,
 		"playlistDetailURL":  playlistDetailURL,
 		"playlistExtraValue": playlistExtraValue,
+		"sourceLabel":        sourceLabel,
 		"tojson": func(v interface{}) string {
 			if v == nil {
 				return ""
@@ -644,7 +645,7 @@ func TestInspectQueueUsesAdaptivePerSourceLimitingAndIsCancelable(t *testing.T) 
 	}
 }
 
-func TestAppUpdateModalIsAboutOnly(t *testing.T) {
+func TestAppUpdateModalOffersOptionalInstall(t *testing.T) {
 	content, err := templateFS.ReadFile("templates/partials/modals.html")
 	if err != nil {
 		t.Fatalf("ReadFile(modals.html): %v", err)
@@ -655,6 +656,7 @@ func TestAppUpdateModalIsAboutOnly(t *testing.T) {
 		`id="appUpdateTitle"`,
 		`id="appUpdateSummary"`,
 		`id="updateCheckStatus"`,
+		`id="appUpdateInstallBtn" class="btn-pill btn-pill-primary" hidden onclick="installUpdateFromModal()"`,
 		`onclick="closeUpdateModal()"`,
 		`onclick="openLatestUpdatePage('release')"`,
 	} {
@@ -678,8 +680,6 @@ func TestAppUpdateModalIsAboutOnly(t *testing.T) {
 		`onclick="refreshUpdateModalCheck()"`,
 		`onclick="openLatestUpdatePage('download')"`,
 		`onchange="applyUpdateProxyVisibility()"`,
-		`installUpdateFromModal`,
-		`appUpdateInstallBtn`,
 		`重新检查`,
 		`前往 GitHub 下载`,
 		`从文件安装`,
@@ -961,13 +961,38 @@ func TestPlayerVolumeIconUsesCenteredLineBoxFreeLayout(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadFile(style.css): %v", err)
 	}
-	css := string(cssContent)
+	css := strings.ReplaceAll(string(cssContent), "\r\n", "\n")
 	for _, want := range []string{
 		".aplayer .aplayer-time .aplayer-volume-wrap .aplayer-icon {\n    line-height: 0;\n}",
 		".aplayer .aplayer-time .aplayer-volume-wrap .aplayer-icon svg {\n    display: block;\n}",
 	} {
 		if !strings.Contains(css, want) {
 			t.Fatalf("style.css missing centered volume icon rule %q", want)
+		}
+	}
+}
+
+func TestPlaylistDetailsUseLiveCountAndDisplayLabels(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.SetHTMLTemplate(newTestTemplate(t))
+	r.GET(RoutePrefix+"/playlist", func(c *gin.Context) {
+		songs := []model.Song{
+			{ID: "one", Source: "bilibili", Name: "One", Duration: 240},
+			{ID: "two", Source: "bilibili", Name: "Two", Duration: 240},
+		}
+		meta := importCollectionFromQuery(c, collectionContentPlaylist, "bilibili", "abc", "", len(songs))
+		renderIndex(c, songs, nil, "", []string{"bilibili"}, "", "playlist", "", "", "", false, "", meta)
+	})
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest("GET", RoutePrefix+"/playlist?track_count=60&page_size=1", nil))
+	for _, want := range []string{
+		`data-track-count="2"`, `data-loaded-count`, `data-source="bilibili"`,
+		`class="tag tag-src">哔哩哔哩</span>`, `class="source-name">哔哩哔哩</div>`,
+		`for="cookie-bilibili">哔哩哔哩</label>`, `平台歌单`, `本地歌单`,
+	} {
+		if !strings.Contains(rec.Body.String(), want) {
+			t.Errorf("missing %s", want)
 		}
 	}
 }

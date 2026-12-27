@@ -5,7 +5,9 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/glebarez/sqlite"
 	"github.com/guohuiyuan/music-lib/model"
+	"gorm.io/gorm"
 )
 
 // newDownloadDedupTestDB 给每个用例一份独立的 SQLite 配置库。
@@ -196,19 +198,38 @@ func TestRemoteOnlyHistoryIgnoresExistingLocalDedup(t *testing.T) {
 	}
 }
 
-func TestLegacySuccessfulHistoryStillMigratesToDedup(t *testing.T) {
+// Close the fixture connection before the application opens the legacy database.
+func seedLegacyDownloadDB(t *testing.T, row any) {
+	t.Helper()
 	newDownloadDedupTestDB(t)
-	if err := initDownloadRecordTable(); err != nil {
-		t.Fatalf("initDownloadRecordTable: %v", err)
+	legacy, err := gorm.Open(sqlite.Open(ConfigDBPath()), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if err := configDB.Create(&DownloadRecord{
+	conn, err := legacy.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := conn.Close(); err != nil {
+			t.Errorf("close legacy database: %v", err)
+		}
+	}()
+	if err := legacy.AutoMigrate(row); err != nil {
+		t.Fatal(err)
+	}
+	if err := legacy.Create(row).Error; err != nil {
+		t.Fatalf("create legacy record: %v", err)
+	}
+}
+
+func TestLegacySuccessfulHistoryStillMigratesToDedup(t *testing.T) {
+	seedLegacyDownloadDB(t, &DownloadRecord{
 		Name:   "Legacy Local Song",
 		Artist: "Artist",
 		Source: "qq",
 		Status: DownloadStatusSuccess,
-	}).Error; err != nil {
-		t.Fatalf("create legacy record: %v", err)
-	}
+	})
 
 	index, err := LoadDownloadDedupSet()
 	if err != nil {

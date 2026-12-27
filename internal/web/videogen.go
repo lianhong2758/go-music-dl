@@ -2,6 +2,7 @@ package web
 
 import (
 	"bytes"
+	"crypto/rand"
 	"encoding/base64"
 	"fmt"
 	"io"
@@ -81,16 +82,17 @@ func copyMultipartFile(file *multipart.FileHeader, dst io.Writer) error {
 	return err
 }
 
-func startRenderEncoder(videoDir, sessionID, audioPath string) (string, string, io.WriteCloser, chan error, *bytes.Buffer, error) {
+func startRenderEncoder(videoDir, audioPath string) (string, string, io.WriteCloser, chan error, *bytes.Buffer, error) {
 	absVideoDir, err := filepath.Abs(videoDir)
 	if err != nil {
 		return "", "", nil, nil, nil, err
 	}
-	if err := os.MkdirAll(absVideoDir, 0755); err != nil {
+	if err := os.MkdirAll(absVideoDir, core.DownloadDirMode()); err != nil {
 		return "", "", nil, nil, nil, err
 	}
 
-	outName := fmt.Sprintf("render_%s_%d.mp4", sessionID, time.Now().Unix())
+	// Multiple server processes may share videoDir. Keep the public URL independent of the session ID.
+	outName := "render_" + rand.Text() + ".mp4"
 	outPath := filepath.Join(absVideoDir, outName)
 	output := &bytes.Buffer{}
 
@@ -233,9 +235,7 @@ func RegisterVideogenRoutes(api *gin.RouterGroup, videoDir string) {
 			source = req.Source
 		}
 
-		sanitizedID := strings.NewReplacer("|", "-", "/", "-", "\\", "-", ":", "-").Replace(id)
-		sessionID := fmt.Sprintf("%s_%s_%d", source, sanitizedID, time.Now().Unix())
-		tempDir, err := os.MkdirTemp("", "vg_render_"+sessionID+"_*")
+		tempDir, err := os.MkdirTemp("", "vg_render_*")
 		if err != nil {
 			c.JSON(500, gin.H{"error": "Failed to create render session"})
 			return
@@ -267,16 +267,17 @@ func RegisterVideogenRoutes(api *gin.RouterGroup, videoDir string) {
 				return
 			}
 			audioPath = result.SavedPath
-			proxyAudioUrl = fmt.Sprintf("%s/download?id=%s&source=%s", RoutePrefix, url.QueryEscape(id), source)
+			proxyAudioUrl = fmt.Sprintf("%s/download?id=%s&source=%s", RoutePrefix, url.QueryEscape(id), url.QueryEscape(source))
 		}
 
-		outName, outPath, frameWriter, encoderDone, encoderOutput, err := startRenderEncoder(videoDir, sessionID, audioPath)
+		outName, outPath, frameWriter, encoderDone, encoderOutput, err := startRenderEncoder(videoDir, audioPath)
 		if err != nil {
 			os.RemoveAll(tempDir)
 			c.JSON(500, gin.H{"error": "FFmpeg start failed: " + err.Error()})
 			return
 		}
 
+		sessionID := rand.Text()
 		sess := &RenderSession{
 			ID:            sessionID,
 			Dir:           tempDir,

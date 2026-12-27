@@ -1,11 +1,15 @@
 package core
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/guohuiyuan/go-music-dl/internal/safefetch"
 	"github.com/guohuiyuan/music-lib/migu"
@@ -158,13 +162,13 @@ func saveDownloadedSongToFileWithLyricSidecar(result *DownloadedSong, outDir str
 
 	targetDir := DownloadDirOrDefault(outDir)
 
-	if err := os.MkdirAll(targetDir, 0755); err != nil {
+	if err := os.MkdirAll(targetDir, DownloadDirMode()); err != nil {
 		return nil, err
 	}
 
 	fileName := sanitizeDownloadRelativePath(result.Filename)
 	filePath := filepath.Join(targetDir, fileName)
-	if err := os.MkdirAll(filepath.Dir(filePath), 0755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(filePath), DownloadDirMode()); err != nil {
 		return nil, err
 	}
 	// Commit only a complete file. A killed download must not leave a partial
@@ -179,7 +183,7 @@ func saveDownloadedSongToFileWithLyricSidecar(result *DownloadedSong, outDir str
 		_ = temporary.Close()
 		return nil, err
 	}
-	if err = temporary.Chmod(0644); err != nil {
+	if err = temporary.Chmod(DownloadFileMode()); err != nil {
 		_ = temporary.Close()
 		return nil, err
 	}
@@ -190,17 +194,142 @@ func saveDownloadedSongToFileWithLyricSidecar(result *DownloadedSong, outDir str
 	if err = temporary.Close(); err != nil {
 		return nil, err
 	}
-	if err = os.Rename(temporaryPath, filePath); err != nil {
+
+	lrc := ""
+	if exportLyrics && strings.TrimSpace(result.Lyric) != "" {
+		lrc = LRCForExport(result.Lyric, GetWebSettings().LyricSaveFormat)
+	}
+
+	fileName, filePath, err = commitDownloadTempFile(temporaryPath, targetDir, fileName)
+	if err != nil {
 		return nil, err
 	}
 
 	result.Filename = fileName
 	result.SavedPath = filePath
-	saveDownloadedSongLyricSidecar(result, exportLyrics)
+	saveDownloadedSongLyricSidecar(result, lrc)
 	return result, nil
 }
 
+var (
+	linkDownloadFile          = os.Link
+	openExclusiveDownloadFile = func(path string) (*os.File, error) {
+		return os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, DownloadFileMode())
+	}
+	downloadAudioExts = []string{".flac", ".mp3", ".m4a", ".wav", ".ogg", ".wma", ".aac"}
+)
+
+func commitDownloadTempFile(tempPath, targetDir, fileName string) (string, string, error) {
+	ext := filepath.Ext(fileName)
+	stem := strings.TrimSuffix(fileName, ext)
+	for attempt := 1; attempt <= 10000; attempt++ {
+		rel := fileName
+		if attempt > 1 {
+			rel = fmt.Sprintf("%s (%d)%s", stem, attempt, ext)
+		}
+		candidate := filepath.Join(targetDir, rel)
+		err := commitAudioCandidate(tempPath, candidate, attempt == 1)
+		if errors.Is(err, os.ErrExist) {
+			continue
+		}
+		if err != nil {
+			return "", "", err
+		}
+		return rel, candidate, nil
+	}
+	return "", "", fmt.Errorf("too many filename collisions for %s", fileName)
+}
+
+// Audio formats share a lyric path. Reserve the stem across writers until the
+// audio exists, even if this track has no lyrics. Never expose a provisional LRC.
+func commitAudioCandidate(tempPath, candidate string, original bool) error {
+	stem := strings.TrimSuffix(candidate, filepath.Ext(candidate))
+	// A fixed-length name also works for filenames near the filesystem limit.
+	key := sha256.Sum256([]byte(strings.ToLower(filepath.Base(stem))))
+	lockPath := filepath.Join(filepath.Dir(candidate), fmt.Sprintf(".musicdl-%x.lock", key[:16]))
+	lock, err := os.OpenFile(lockPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(lockPath) }()
+	if err := lock.Close(); err != nil {
+		return err
+	}
+	if sibling, err := hasSiblingAudioFile(candidate); err != nil {
+		return err
+	} else if sibling {
+		return os.ErrExist
+	}
+	// A standalone user LRC can belong to the original name, but never adopt
+	// an unrelated sidecar while choosing a numbered alternative.
+	if !original {
+		if _, err := os.Lstat(stem + ".lrc"); err == nil {
+			return os.ErrExist
+		} else if !os.IsNotExist(err) {
+			return err
+		}
+	}
+	if err := linkDownloadFile(tempPath, candidate); err == nil || errors.Is(err, os.ErrExist) {
+		return err
+	}
+	return commitExclusiveCopy(tempPath, candidate)
+}
+
+func hasSiblingAudioFile(candidatePath string) (bool, error) {
+	ext := filepath.Ext(candidatePath)
+	stemPath := strings.TrimSuffix(candidatePath, ext)
+	lowerExt := strings.ToLower(ext)
+	for _, otherExt := range downloadAudioExts {
+		if otherExt == lowerExt {
+			continue
+		}
+		if _, err := os.Stat(stemPath + otherExt); err == nil {
+			return true, nil
+		} else if !os.IsNotExist(err) {
+			return false, err
+		}
+	}
+	return false, nil
+}
+
+func commitExclusiveCopy(tempPath, candidatePath string) error {
+	dst, err := openExclusiveDownloadFile(candidatePath)
+	if err != nil {
+		return err
+	}
+	keep := false
+	defer func() {
+		_ = dst.Close()
+		if !keep {
+			_ = os.Remove(candidatePath)
+		}
+	}()
+
+	src, err := os.Open(tempPath)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = src.Close() }()
+
+	if _, err := io.Copy(dst, src); err != nil {
+		return err
+	}
+	if err := dst.Sync(); err != nil {
+		return err
+	}
+	if err := dst.Close(); err != nil {
+		return err
+	}
+	keep = true
+	return nil
+}
+
 func BuildDownloadFilename(song *model.Song, ext string, filenameTemplate string) string {
+	filename, _ := buildDownloadFilenameWithFallback(song, ext, filenameTemplate)
+	return filename
+}
+
+func buildDownloadFilenameWithFallback(song *model.Song, ext string, filenameTemplate string) (string, bool) {
 	template := strings.TrimSpace(filenameTemplate)
 	if template == "" {
 		template = DefaultDownloadFilenameTemplate
@@ -214,7 +343,8 @@ func BuildDownloadFilename(song *model.Song, ext string, filenameTemplate string
 	source := ""
 	id := ""
 	if song != nil {
-		if GetWebSettings().NormalizeChineseVariants {
+		settings := GetWebSettings()
+		if settings.NormalizeChineseVariants {
 			song = NormalizeSongForDownload(song)
 		}
 		if strings.TrimSpace(song.Name) != "" {
@@ -224,6 +354,13 @@ func BuildDownloadFilename(song *model.Song, ext string, filenameTemplate string
 			artist = strings.TrimSpace(song.Artist)
 		}
 		albumArtist = downloadAlbumArtist(song)
+		if settings.NormalizeChineseVariants {
+			albumArtist = normalizeVariantText(albumArtist)
+		}
+		if sep := settings.DownloadArtistSeparator; sep != "" {
+			artist = joinDownloadArtists(artist, sep)
+			albumArtist = joinDownloadArtists(albumArtist, sep)
+		}
 		album = strings.TrimSpace(song.Album)
 		source = strings.TrimSpace(song.Source)
 		id = strings.TrimSpace(song.ID)
@@ -246,16 +383,89 @@ func BuildDownloadFilename(song *model.Song, ext string, filenameTemplate string
 		"{ext}", ext,
 	)
 	rendered := replacer.Replace(template)
-	rendered = strings.TrimSpace(rendered)
-	if rendered == "" {
-		rendered = strings.TrimSpace(DefaultDownloadFilenameTemplate)
-		rendered = replacer.Replace(rendered)
-	}
-	if !hasExtToken && ext != "" {
-		rendered += "." + ext
+	rendered = strings.ReplaceAll(strings.TrimSpace(rendered), "\\", "/")
+	rawParts := strings.Split(rendered, "/")
+	dirParts := make([]string, 0, len(rawParts))
+	for _, part := range rawParts[:len(rawParts)-1] {
+		part = sanitizeDownloadPathSegment(part)
+		if part == "" || part == "." || part == ".." {
+			continue
+		}
+		dirParts = append(dirParts, part)
 	}
 
-	return sanitizeDownloadRelativePath(rendered)
+	filePart := rawParts[len(rawParts)-1]
+	if hasExtToken && ext != "" {
+		suffix := "." + ext
+		if strings.HasSuffix(strings.ToLower(filePart), strings.ToLower(suffix)) {
+			stem := sanitizeDownloadPathSegment(filePart[:len(filePart)-len(suffix)])
+			if stem == "" || stem == "." || stem == ".." {
+				filePart = ""
+			} else {
+				filePart = sanitizeDownloadPathSegment(filePart)
+			}
+		} else {
+			filePart = sanitizeDownloadPathSegment(filePart)
+		}
+	} else {
+		stem := sanitizeDownloadPathSegment(filePart)
+		if stem == "" || stem == "." || stem == ".." {
+			filePart = ""
+		} else {
+			if ext != "" {
+				filePart += "." + ext
+			}
+			filePart = sanitizeDownloadPathSegment(filePart)
+		}
+	}
+
+	usedFallback := false
+	if filePart == "" || filePart == "." || filePart == ".." {
+		usedFallback = true
+		fallback := sanitizeDownloadPathSegment(replacer.Replace(strings.TrimSpace(DefaultDownloadFilenameTemplate)))
+		if fallback == "" || fallback == "." || fallback == ".." {
+			fallback = "download"
+		}
+		if ext != "" {
+			fallback += "." + ext
+		}
+		filePart = sanitizeDownloadPathSegment(fallback)
+	}
+
+	return filepath.Join(append(dirParts, filePart)...), usedFallback
+}
+
+// Keep the original credit order and punctuation in names such as AC/DC
+// and R&B. Only filename template fields use the configured separator.
+func joinDownloadArtists(credit, separator string) string {
+	var names []string
+	start := 0
+	for i, r := range credit {
+		switch r {
+		case '、', ',', '，', ';', '；', '|':
+		case '/', '／', '&', '＆':
+			left, _ := utf8.DecodeLastRuneInString(credit[:i])
+			right, _ := utf8.DecodeRuneInString(credit[i+utf8.RuneLen(r):])
+			if !unicode.IsSpace(left) && !unicode.IsSpace(right) &&
+				!unicode.In(left, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul) &&
+				!unicode.In(right, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul) {
+				continue
+			}
+		default:
+			continue
+		}
+		if name := strings.TrimSpace(credit[start:i]); name != "" {
+			names = append(names, name)
+		}
+		start = i + utf8.RuneLen(r)
+	}
+	if name := strings.TrimSpace(credit[start:]); name != "" {
+		names = append(names, name)
+	}
+	if len(names) < 2 {
+		return credit
+	}
+	return strings.Join(names, separator)
 }
 
 func downloadAlbumArtist(song *model.Song) string {

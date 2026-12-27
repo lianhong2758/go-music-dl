@@ -6,9 +6,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/glebarez/sqlite"
 	"github.com/guohuiyuan/music-lib/model"
@@ -59,9 +62,12 @@ type WebSettings struct {
 	// 开启后音频不落本地磁盘、只直传云端。老用户数据库中不存在该字段，
 	// 反序列化后为 false，与旧行为（本地保存 + 同步上传）完全兼容。
 	WebDAVDirectOnly         bool              `json:"webdavDirectOnly"`
+	GenerateAlbumM3U8        bool              `json:"generateAlbumM3U8"`
+	LyricSaveFormat          string            `json:"lyricSaveFormat"`
 	DownloadLyricsToLocal    bool              `json:"downloadLyricsToLocal"`
 	DownloadDir              string            `json:"downloadDir"`
 	DownloadFilenameTemplate string            `json:"downloadFilenameTemplate"`
+	DownloadArtistSeparator  string            `json:"downloadArtistSeparator"`
 	DownloadTipDuration      int               `json:"downloadTipDuration"`
 	DefaultAudioQuality      string            `json:"defaultAudioQuality"`
 	AudioQualityDefaults     map[string]string `json:"audioQualityDefaults,omitempty"`
@@ -102,17 +108,24 @@ type WebSettings struct {
 	ThemeMode                string            `json:"themeMode"`
 	AccentColor              string            `json:"accentColor"`
 	LyricHighlightColor      string            `json:"lyricHighlightColor"`
-	CloseToTray              bool              `json:"closeToTray"`
-	AutoStart                bool              `json:"autoStart"`
-	StartMinimized           bool              `json:"startMinimized"`
-	LanControlEnabled        bool              `json:"lanControlEnabled"`
-	NormalizePlaybackVolume  bool              `json:"normalizePlaybackVolume"`
+	// RequireAuth 开启后，整个 Web 站点（搜索/下载/浏览/AI 接口）都需要管理员登录。
+	// 关闭时保持原有行为：仅系统设置与 Cookie 需要登录。默认关闭。
+	RequireAuth bool `json:"requireAuth"`
+	// AITokenRequired 开启后，AI 专属接口（/api/ai/* 与 /llms.txt）必须携带有效 API 密钥。
+	// 与 RequireAuth 完全独立：全局密码关闭时也能单独启用 AI 密钥保护。默认关闭。
+	AITokenRequired         bool `json:"aiTokenRequired"`
+	CloseToTray             bool `json:"closeToTray"`
+	AutoStart               bool `json:"autoStart"`
+	StartMinimized          bool `json:"startMinimized"`
+	LanControlEnabled       bool `json:"lanControlEnabled"`
+	NormalizePlaybackVolume bool `json:"normalizePlaybackVolume"`
 }
 
 type WebAuthSettings struct {
-	Username      string `json:"username"`
-	PasswordHash  string `json:"passwordHash"`
-	SessionSecret string `json:"sessionSecret"`
+	Username         string `json:"username"`
+	PasswordHash     string `json:"passwordHash"`
+	SessionSecret    string `json:"sessionSecret"`
+	AITokenEncrypted string `json:"aiTokenEncrypted,omitempty"`
 }
 
 var (
@@ -171,12 +184,16 @@ func ensureConfigDB() error {
 			return
 		}
 
-		if err := db.AutoMigrate(&configKV{}, &cookieEntry{}, &DownloadRecord{}); err != nil {
+		configDB = db
+		if err := db.AutoMigrate(&configKV{}, &cookieEntry{}, &DownloadRecord{}, &DownloadDedupEntry{}); err != nil {
 			configInitErr = err
 			return
 		}
 
-		configDB = db
+		if err := migrateDownloadDedup(db); err != nil {
+			configInitErr = err
+			return
+		}
 		configInitErr = migrateLegacyCookies()
 	})
 
@@ -230,6 +247,8 @@ func defaultWebSettings() WebSettings {
 		EmbedDownload:            true,
 		DownloadToLocal:          false,
 		WebDAVDirectOnly:         false,
+		GenerateAlbumM3U8:        true,
+		LyricSaveFormat:          LyricSaveLine,
 		DownloadLyricsToLocal:    false,
 		DownloadDir:              DefaultWebDownloadDir,
 		DownloadFilenameTemplate: DefaultDownloadFilenameTemplate,
@@ -257,6 +276,8 @@ func defaultWebSettings() WebSettings {
 		ThemeMode:                DefaultThemeMode,
 		AccentColor:              DefaultAccentColor,
 		LyricHighlightColor:      DefaultLyricHighlightColor,
+		RequireAuth:              false,
+		AITokenRequired:          false,
 		CloseToTray:              true,
 		AutoStart:                false,
 		StartMinimized:           false,
@@ -282,6 +303,9 @@ func normalizeWebSettings(settings WebSettings) WebSettings {
 	settings.DownloadFilenameTemplate = strings.TrimSpace(settings.DownloadFilenameTemplate)
 	if settings.DownloadFilenameTemplate == "" {
 		settings.DownloadFilenameTemplate = DefaultDownloadFilenameTemplate
+	}
+	if settings.LyricSaveFormat != LyricSaveWord {
+		settings.LyricSaveFormat = LyricSaveLine
 	}
 	settings.DefaultAudioQuality = normalizeDefaultAudioQuality(settings.DefaultAudioQuality)
 	settings.AudioQualityDefaults = normalizeAudioQualityDefaults(settings.AudioQualityDefaults)
@@ -504,6 +528,10 @@ func normalizeShortcutKey(key string) string {
 }
 
 func validateWebSettings(settings WebSettings) error {
+	sep := settings.DownloadArtistSeparator
+	if utf8.RuneCountInString(sep) > 16 || strings.ContainsAny(sep, `\/:*?"<>|`) || strings.IndexFunc(sep, unicode.IsControl) >= 0 {
+		return fmt.Errorf("%w: 多歌手连接符最多 16 个字符，不能包含文件名禁用字符或控制字符", ErrInvalidWebSettings)
+	}
 	shortcuts := []struct {
 		name  string
 		value string
@@ -601,11 +629,12 @@ func normalizeWebAuthSettings(settings WebAuthSettings) WebAuthSettings {
 	}
 	settings.PasswordHash = strings.TrimSpace(settings.PasswordHash)
 	settings.SessionSecret = strings.TrimSpace(settings.SessionSecret)
+	settings.AITokenEncrypted = strings.TrimSpace(settings.AITokenEncrypted)
 	return settings
 }
 
 func normalizeWebDownloadDir(dir string) string {
-	cleaned := filepath.Clean(dir)
+	cleaned := DownloadDirOrDefault(dir)
 	if filepath.IsAbs(cleaned) || strings.HasPrefix(cleaned, `\\`) {
 		return cleaned
 	}
@@ -626,27 +655,42 @@ func normalizeSodaClientDir(dir string) string {
 	return filepath.Clean(dir)
 }
 
-func GetWebSettings() WebSettings {
+// GetWebSettingsStrict reads the same settings as GetWebSettings but does not
+// swallow errors. Security switches such as RequireAuth must distinguish
+// "explicitly disabled" from "read failed": treating a read failure as the
+// zero value would silently disable the remote-access password when the
+// config database is broken or the JSON is corrupt.
+func GetWebSettingsStrict() (WebSettings, error) {
 	settings := defaultWebSettings()
 	if err := ensureConfigDB(); err != nil {
-		return settings
+		return settings, err
 	}
 
 	var row configKV
 	if err := configDB.Where("key = ?", webSettingsKey).Limit(1).Find(&row).Error; err != nil {
-		return settings
+		return settings, err
 	}
 	if row.Key == "" {
-		return settings
+		return settings, nil
 	}
 
 	if err := json.Unmarshal([]byte(row.Value), &settings); err != nil {
-		return defaultWebSettings()
+		return defaultWebSettings(), err
 	}
-	return normalizeWebSettings(settings)
+	return normalizeWebSettings(settings), nil
+}
+
+func GetWebSettings() WebSettings {
+	settings, _ := GetWebSettingsStrict()
+	return settings
 }
 
 func SaveWebSettings(settings WebSettings) error {
+	if runtime.GOOS == "ios" {
+		if _, err := iosDownloadDir(settings.DownloadDir); err != nil {
+			return err
+		}
+	}
 	if err := ensureConfigDB(); err != nil {
 		return err
 	}

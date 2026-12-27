@@ -233,7 +233,7 @@ func loadPlaylistCategoryPageSources(sources []string) ([]playlistCategoryPageSo
 			continue
 		}
 		if result.err != nil || len(result.categories) == 0 {
-			failed = append(failed, core.GetSourceDescription(source))
+			failed = append(failed, sourceLabel(source))
 			continue
 		}
 		views = append(views, buildPlaylistCategoryPageSource(source, result.categories))
@@ -284,7 +284,7 @@ func buildPlaylistCategoryPageSource(source string, categories []model.PlaylistC
 	}
 	return playlistCategoryPageSource{
 		Source: source,
-		Name:   core.GetSourceDescription(source),
+		Name:   sourceLabel(source),
 		Count:  count,
 		Groups: groups,
 	}
@@ -362,7 +362,7 @@ func loadPlaylistSourceTabs(sources []string, fetcher func(string) ([]model.Play
 		}
 		tab := playlistSourceTab{
 			Source:    src,
-			Name:      core.GetSourceDescription(src),
+			Name:      sourceLabel(src),
 			Count:     len(res.playlists),
 			Playlists: res.playlists,
 		}
@@ -483,7 +483,7 @@ func loadTopListPageSources(sources []string) ([]topListPageSource, string) {
 			continue
 		}
 		if result.err != nil || len(result.topLists) == 0 {
-			failed = append(failed, core.GetSourceDescription(source))
+			failed = append(failed, sourceLabel(source))
 			continue
 		}
 		views = append(views, buildTopListPageSource(source, result.topLists))
@@ -521,7 +521,7 @@ func buildTopListPageSource(source string, topLists []model.TopList) topListPage
 
 	return topListPageSource{
 		Source:   source,
-		Name:     core.GetSourceDescription(source),
+		Name:     sourceLabel(source),
 		Count:    len(items),
 		TopLists: items,
 	}
@@ -738,12 +738,12 @@ func RegisterMusicRoutes(api, configAPI *gin.RouterGroup) {
 		c.Set("PlaylistSourceTabs", playlistSourceTabsData{
 			ID:       "user-playlists",
 			Icon:     "fa-heart",
-			Title:    "我收藏的歌单",
+			Title:    "平台歌单",
 			Subtitle: "查看已登录平台中你创建和收藏的歌单，未登录的渠道请先在设置中扫码登录。",
 			Empty:    "该渠道暂无个人歌单，或未登录。",
 			Tabs:     tabs,
 		})
-		renderIndex(c, nil, nil, "我的歌单", sources, errMsg, "playlist", "", "", "", false, "", nil)
+		renderIndex(c, nil, nil, "平台歌单", sources, errMsg, "playlist", "", "", "", false, "", nil)
 	})
 
 	api.GET("/playlist_categories", func(c *gin.Context) {
@@ -786,7 +786,7 @@ func RegisterMusicRoutes(api, configAPI *gin.RouterGroup) {
 			errMsg = fmt.Sprintf("获取分类歌单失败: %v", err)
 		}
 
-		sourceName := core.GetSourceDescription(source)
+		sourceName := sourceLabel(source)
 		c.Set("PlaylistCategoryCurrent", playlistCategoryCurrent{
 			Source:       source,
 			SourceName:   sourceName,
@@ -835,7 +835,7 @@ func RegisterMusicRoutes(api, configAPI *gin.RouterGroup) {
 
 		c.Set("TopListCurrent", topListCurrent{
 			Source:          source,
-			SourceName:      core.GetSourceDescription(source),
+			SourceName:      sourceLabel(source),
 			TopListID:       topListID,
 			TopListName:     topListName,
 			UpdateFrequency: strings.TrimSpace(c.Query("update_frequency")),
@@ -860,7 +860,31 @@ func RegisterMusicRoutes(api, configAPI *gin.RouterGroup) {
 		var allPlaylists []model.Playlist
 		var errorMsg string
 
-		if strings.HasPrefix(keyword, "http") {
+		keyword = core.BilibiliShareURL(keyword)
+		uid, mediaID := core.BilibiliFavoriteIDs(keyword)
+		if mediaID != "" {
+			playlist, songs, err := core.GetParsePlaylistFunc("bilibili")(keyword)
+			if err != nil {
+				errorMsg = err.Error()
+			} else if searchType == "playlist" {
+				allPlaylists = []model.Playlist{*playlist}
+			} else {
+				allSongs = songs
+				searchType = "song"
+				importCollection = importCollectionFromQuery(c, collectionContentPlaylist, "bilibili", playlist.ID, playlist.Link, len(songs))
+				applyImportCollectionFallback(importCollection, playlist, len(songs), keyword)
+			}
+		} else if uid != "" {
+			searchType = "playlist"
+			folders, err := core.BilibiliFavoriteFolders(uid)
+			if err != nil {
+				errorMsg = err.Error()
+			} else if len(folders) == 0 {
+				errorMsg = "该用户没有可见的B站收藏夹"
+			} else {
+				allPlaylists = folders
+			}
+		} else if strings.HasPrefix(keyword, "http") {
 			src := core.DetectSource(keyword)
 			if src == "" {
 				errorMsg = "不支持该链接的解析，或无法识别来源"
@@ -919,101 +943,31 @@ func RegisterMusicRoutes(api, configAPI *gin.RouterGroup) {
 		} else if len(sources) == 0 && sourcesExplicit {
 			errorMsg = "请至少选择一个搜索源"
 		} else {
-			var wg sync.WaitGroup
-			var mu sync.Mutex
-			sourceErrors := make(map[string]string)
-
+			var sourceErrors map[string]string
+			online := make([]string, 0, len(sources))
 			for _, src := range sources {
-				if isLocalMusicSource(src) {
-					continue
+				if !isLocalMusicSource(src) {
+					online = append(online, src)
 				}
-				wg.Add(1)
-				go func(s string) {
-					defer wg.Done()
-					if searchType == "playlist" {
-						fn := core.GetPlaylistSearchFunc(s)
-						if fn != nil {
-							res, err := fn(keyword)
-							if err == nil {
-								for i := range res {
-									res[i].Source = s
-								}
-								mu.Lock()
-								allPlaylists = append(allPlaylists, res...)
-								mu.Unlock()
-							} else {
-								mu.Lock()
-								sourceErrors[s] = err.Error()
-								mu.Unlock()
-							}
-						} else {
-							mu.Lock()
-							sourceErrors[s] = "该来源不支持歌单搜索"
-							mu.Unlock()
-						}
-					} else if searchType == "album" {
-						fn := core.GetAlbumSearchFunc(s)
-						if fn != nil {
-							res, err := fn(keyword)
-							if err == nil {
-								for i := range res {
-									res[i].Source = s
-								}
-								mu.Lock()
-								allPlaylists = append(allPlaylists, res...)
-								mu.Unlock()
-							} else {
-								mu.Lock()
-								sourceErrors[s] = err.Error()
-								mu.Unlock()
-							}
-						} else {
-							mu.Lock()
-							sourceErrors[s] = "该来源不支持专辑搜索"
-							mu.Unlock()
-						}
-					} else {
-						fn := core.GetSearchFunc(s)
-						if fn != nil {
-							res, err := fn(keyword)
-							if err == nil {
-								for i := range res {
-									res[i].Source = s
-								}
-								mu.Lock()
-								allSongs = append(allSongs, res...)
-								mu.Unlock()
-							} else {
-								mu.Lock()
-								sourceErrors[s] = err.Error()
-								mu.Unlock()
-							}
-						} else {
-							mu.Lock()
-							sourceErrors[s] = "该来源不支持歌曲搜索"
-							mu.Unlock()
-						}
-					}
-				}(src)
 			}
-			wg.Wait()
+			ctx := c.Request.Context()
+			switch searchType {
+			case "album":
+				allPlaylists, sourceErrors = core.SearchAlbums(ctx, keyword, online)
+			case "playlist":
+				allPlaylists, sourceErrors = core.SearchPlaylists(ctx, keyword, online)
+				if containsLocalSource(sources) {
+					allPlaylists = append(allPlaylists, localCollectionSearchPlaylists(keyword)...)
+				}
+			default:
+				allSongs, sourceErrors = core.SearchSongs(ctx, keyword, online)
+				if searchType == "song" && containsLocalSource(sources) {
+					allSongs = append(allSongs, localMusicSearchSongs(keyword, 200)...)
+				}
+			}
 			errorMsg = formatSearchSourceErrors(sources, sourceErrors)
-
-			if searchType == "song" && containsLocalSource(sources) {
-				localSongs := localMusicSearchSongs(keyword, 200)
-				if len(localSongs) > 0 {
-					mu.Lock()
-					allSongs = append(allSongs, localSongs...)
-					mu.Unlock()
-				}
-			}
-			if searchType == "playlist" && containsLocalSource(sources) {
-				localPlaylists := localCollectionSearchPlaylists(keyword)
-				if len(localPlaylists) > 0 {
-					mu.Lock()
-					allPlaylists = append(allPlaylists, localPlaylists...)
-					mu.Unlock()
-				}
+			if (len(allPlaylists) > 0 || len(allSongs) > 0) && len(sourceErrors) == 1 && errorMsg != "" {
+				errorMsg = "部分平台" + errorMsg
 			}
 		}
 
@@ -1213,7 +1167,7 @@ func RegisterMusicRoutes(api, configAPI *gin.RouterGroup) {
 			return
 		}
 
-		selected, selectedScore, err := findBestSwitchSong(name, artist, current, target, origDuration)
+		selected, selectedScore, err := selectSwitchSong(name, artist, current, target, origDuration, c.Query("auto") == "1")
 		if err != nil {
 			c.JSON(404, gin.H{"error": err.Error()})
 			return
@@ -1295,8 +1249,11 @@ func RegisterMusicRoutes(api, configAPI *gin.RouterGroup) {
 				return
 			}
 
-			// 加载 SQLite 去重集合。
-			allSongsSet, _ := core.LoadDownloadDedupSet()
+			allSongsSet, err := core.LoadDownloadDedupKeys([]string{core.SongKey(tempSong)})
+			if err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+				return
+			}
 			// 旧记录只存了歌名+歌手、没有文件路径，先用本地曲库索引反查一次：
 			// 文件已经被删掉（比如在 NAS 后台直接删）就回收记录，让这次下载正常进行。
 			resolveLegacyDedupForSong(allSongsSet, tempSong)
@@ -1422,7 +1379,7 @@ func RegisterMusicRoutes(api, configAPI *gin.RouterGroup) {
 			return
 		}
 
-		if rangeFetch, handled, rangeErr := core.NewSourceRangeFetch(downloadUrl, source, c.GetHeader("Range")); rangeErr != nil {
+		if rangeFetch, handled, rangeErr := core.NewSourceRangeFetchWithContext(c.Request.Context(), downloadUrl, source, c.GetHeader("Range")); rangeErr != nil {
 			c.String(502, "Upstream range error")
 			return
 		} else if handled {
@@ -1435,19 +1392,17 @@ func RegisterMusicRoutes(api, configAPI *gin.RouterGroup) {
 			}
 
 			filename := core.BuildDownloadFilename(tempSong, ext, settings.DownloadFilenameTemplate)
-			if streamPlayback {
-				c.Header("Content-Type", core.AudioMimeByExt(ext))
-			} else {
+			if !streamPlayback {
 				setDownloadHeader(c, filename)
-				c.Header("Content-Type", core.AudioMimeByExt(ext))
 			}
+			c.Header("Content-Type", core.AudioMimeByExt(ext))
 			c.Header("Accept-Ranges", "bytes")
 			c.Header("Content-Length", strconv.FormatInt(rangeFetch.ContentLength, 10))
 			if rangeFetch.ContentRange != "" {
 				c.Header("Content-Range", rangeFetch.ContentRange)
 			}
 			c.Status(rangeFetch.StatusCode)
-			if err := rangeFetch.WriteRangeTo(c.Writer); err != nil {
+			if err := rangeFetch.WriteRangeToContext(c.Request.Context(), c.Writer); err != nil {
 				return
 			}
 			return
@@ -1459,8 +1414,7 @@ func RegisterMusicRoutes(api, configAPI *gin.RouterGroup) {
 			return
 		}
 
-		client := &http.Client{}
-		resp, err := client.Do(req)
+		resp, err := http.DefaultClient.Do(req.WithContext(c.Request.Context()))
 		if err != nil {
 			c.String(502, "Upstream stream error")
 			return
@@ -1546,23 +1500,7 @@ func RegisterMusicRoutes(api, configAPI *gin.RouterGroup) {
 			c.String(404, "Lyric not found")
 			return
 		}
-		if saveLocal {
-			standardLRC := core.StandardLRCForExport(lrc)
-			if standardLRC == "" {
-				c.String(http.StatusNotFound, "Lyric not found")
-				return
-			}
-			filename := lyricDownloadFilename(song)
-			c.Header("X-Lyric-Format", classifyLyricFormat(standardLRC))
-			saveWebAssetRelativeResponse(c, filename, []byte(standardLRC))
-			return
-		}
-		lrc = formatLyricForMode(lrc, c.DefaultQuery("format", "auto"))
-		c.Header("X-Lyric-Format", classifyLyricFormat(lrc))
-
-		filename := lyricDownloadFilename(song)
-		setDownloadHeader(c, filename)
-		c.String(200, lrc)
+		serveLyricDownload(c, lrc, lyricDownloadFilename(song), saveLocal)
 	}
 	api.GET("/download_lrc", downloadLRCHandler)
 	api.POST("/download_lrc", downloadLRCHandler)
@@ -1671,19 +1609,31 @@ func RegisterMusicRoutes(api, configAPI *gin.RouterGroup) {
 				return
 			}
 		}
-		if records == nil {
-			records = []core.DownloadRecord{}
-		}
-		// 旧版本记录 RelPath 为空，靠去重表兑底反查路径（ResolveDownloadRecordRelPath）。
-		// 后端明确告知每条记录能否本地定位，前端不再自行用 RelPath 判空
-		// （否则旧记录的「打开文件目录」按钮会被误隐藏）。
+		// Resolve the entire page with one indexed query. Remote-only rows
+		// must never borrow a path from an earlier local download.
 		type recordView struct {
 			core.DownloadRecord
 			LocalRevealable bool `json:"localRevealable"`
 		}
-		views := make([]recordView, 0, len(records))
-		for _, r := range records {
-			views = append(views, recordView{DownloadRecord: r, LocalRevealable: core.DownloadRecordLocalRevealable(r)})
+		views := make([]recordView, len(records))
+		keys := make([]string, 0, len(records))
+		var unresolved []int
+		for i, r := range records {
+			views[i].DownloadRecord = r
+			if !r.RemoteOnly && r.RelPath == "" {
+				unresolved = append(unresolved, i)
+				keys = append(keys, core.SongKey(&model.Song{Name: r.Name, Artist: r.Artist}))
+			} else {
+				views[i].LocalRevealable = core.DownloadRecordLocalRevealable(r)
+			}
+		}
+		paths, err := core.LoadDownloadDedupKeys(keys)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		for i, position := range unresolved {
+			views[position].LocalRevealable = paths[keys[i]] != ""
 		}
 		c.JSON(200, gin.H{
 			"records":     views,
@@ -1721,25 +1671,23 @@ func RegisterMusicRoutes(api, configAPI *gin.RouterGroup) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "歌曲数量不能超过 20000"})
 			return
 		}
+		keys := make([]string, 0, len(req.Songs))
 		for _, s := range req.Songs {
 			if len(s.Name) > 500 || len(s.Artist) > 500 {
 				c.JSON(http.StatusBadRequest, gin.H{"error": "歌曲名或歌手名长度不能超过 500 字符"})
 				return
 			}
+			keys = append(keys, core.SongKey(&model.Song{Name: s.Name, Artist: s.Artist}))
 		}
-
-		dedupSet, err := core.LoadDownloadDedupSet()
+		settings, err := core.GetWebSettingsStrict()
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
-
-		skipCount := 0
-		for _, s := range req.Songs {
-			song := &model.Song{Name: s.Name, Artist: s.Artist}
-			if core.IsSongStillDownloaded(song, dedupSet, core.GetWebSettings().DownloadDir) {
-				skipCount++
-			}
+		skipCount, err := core.CountDownloaded(keys, settings.DownloadDir)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
 		}
 		c.JSON(200, gin.H{"total": len(req.Songs), "skipped": skipCount})
 	})
@@ -1788,7 +1736,7 @@ func saveWebAssetToLocal(filename string, data []byte) (string, string, error) {
 		targetDir = core.DefaultWebDownloadDir
 	}
 	targetDir = filepath.Clean(targetDir)
-	if err := os.MkdirAll(targetDir, 0755); err != nil {
+	if err := os.MkdirAll(targetDir, core.DownloadDirMode()); err != nil {
 		return "", "", err
 	}
 	savedFilename := utils.SanitizeFilename(strings.TrimSpace(filename))
@@ -1796,7 +1744,7 @@ func saveWebAssetToLocal(filename string, data []byte) (string, string, error) {
 		savedFilename = "download"
 	}
 	savedPath := filepath.Join(targetDir, savedFilename)
-	if err := os.WriteFile(savedPath, data, 0644); err != nil {
+	if err := os.WriteFile(savedPath, data, core.DownloadFileMode()); err != nil {
 		return "", "", err
 	}
 	return savedPath, savedFilename, nil
@@ -1825,7 +1773,7 @@ func saveWebAssetRelativeToLocal(filename string, data []byte) (string, string, 
 	if !isPathInside(targetDir, savedPath) {
 		return "", "", fmt.Errorf("invalid relative filename")
 	}
-	if err := os.MkdirAll(filepath.Dir(savedPath), 0755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(savedPath), core.DownloadDirMode()); err != nil {
 		return "", "", err
 	}
 
@@ -1840,7 +1788,7 @@ func saveWebAssetRelativeToLocal(filename string, data []byte) (string, string, 
 		return "", "", err
 	}
 
-	file, err := os.OpenFile(savedPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
+	file, err := os.OpenFile(savedPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, core.DownloadFileMode())
 	if err != nil {
 		return "", "", err
 	}
@@ -1877,6 +1825,29 @@ func lyricSongFromQuery(c *gin.Context) *model.Song {
 	}
 }
 
+// UI downloads opt into the saved format. Keep explicit playback and API
+// formats independent so changing the export setting cannot strip their timing.
+func serveLyricDownload(c *gin.Context, raw, filename string, saveLocal bool) {
+	mode := c.DefaultQuery("format", "auto")
+	var lrc string
+	if saveLocal || mode == "export" {
+		lrc = core.LRCForExport(raw, core.GetWebSettings().LyricSaveFormat)
+	} else {
+		lrc = formatLyricForMode(raw, mode)
+	}
+	if lrc == "" {
+		c.String(http.StatusNotFound, "Lyric not found")
+		return
+	}
+	c.Header("X-Lyric-Format", classifyLyricFormat(lrc))
+	if saveLocal {
+		saveWebAssetRelativeResponse(c, filename, []byte(lrc))
+		return
+	}
+	setDownloadHeader(c, filename)
+	c.String(http.StatusOK, lrc)
+}
+
 func lyricDownloadFilename(song *model.Song) string {
 	settings := core.GetWebSettings()
 	return core.BuildDownloadFilename(song, "lrc", settings.DownloadFilenameTemplate)
@@ -1911,6 +1882,21 @@ const (
 )
 
 func findBestSwitchSong(name string, artist string, current string, target string, origDuration int) (*model.Song, float64, error) {
+	return selectSwitchSong(name, artist, current, target, origDuration, false)
+}
+
+// Manual search may offer other versions. Automatic replacement must preserve identity.
+func strictSwitchMatch(name, artist string, duration int, song model.Song) bool {
+	a := core.NormalizeText(artist)
+	if a == "" || a == "unknown" || a == "未知歌手" || a != core.NormalizeText(song.Artist) ||
+		core.NormalizeText(name) != core.NormalizeText(song.Name) || song.ID == "" ||
+		song.Source == "spotify" || isTruthyEnvValue(song.Extra["preview_only"]) {
+		return false
+	}
+	return duration <= 0 || song.Duration <= 0 || core.IntAbs(duration-song.Duration) <= 3
+}
+
+func selectSwitchSong(name, artist, current, target string, origDuration int, strict bool) (*model.Song, float64, error) {
 	name = strings.TrimSpace(name)
 	artist = strings.TrimSpace(artist)
 	current = strings.TrimSpace(current)
@@ -1939,6 +1925,15 @@ func findBestSwitchSong(name string, artist string, current string, target strin
 		go func(s string, f func(string) ([]model.Song, error)) {
 			defer wg.Done()
 			sourceCandidates := searchSwitchSourceCandidates(s, f, keyword, name, artist, origDuration)
+			if strict {
+				filtered := sourceCandidates[:0]
+				for _, candidate := range sourceCandidates {
+					if strictSwitchMatch(name, artist, origDuration, candidate.song) {
+						filtered = append(filtered, candidate)
+					}
+				}
+				sourceCandidates = filtered
+			}
 			if len(sourceCandidates) == 0 {
 				return
 			}
@@ -2221,7 +2216,7 @@ func formatSearchSourceErrors(
 		if len(messageRunes) > 220 {
 			message = string(messageRunes[:220]) + "…"
 		}
-		label := core.GetSourceDescription(source)
+		label := sourceLabel(source)
 		parts = append(parts, fmt.Sprintf("%s: %s", label, message))
 	}
 	switch len(parts) {

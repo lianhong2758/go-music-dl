@@ -54,7 +54,7 @@ func TestEmbeddedServer(t *testing.T) {
 	}
 	cfg := core.GetWebSettings()
 	downloads := filepath.Join(docs, "Downloads")
-	if !cfg.DownloadToLocal || cfg.EmbedDownload || filepath.Join(support, cfg.DownloadDir) != downloads {
+	if !cfg.DownloadToLocal || cfg.EmbedDownload || cfg.DownloadDir != "Downloads" {
 		t.Fatal("invalid defaults")
 	}
 	client := &http.Client{Timeout: 8 * time.Second}
@@ -107,9 +107,19 @@ func TestEmbeddedServer(t *testing.T) {
 	}
 }
 
+func TestRelativeDownloadDir(t *testing.T) {
+	for raw, want := range map[string]string{"Downloads/Albums": "Downloads/Albums", "../Library": "Downloads", "": "Downloads"} {
+		s := core.WebSettings{DownloadDir: raw}
+		restrictSettings(&s, "Downloads")
+		if s.DownloadDir != want {
+			t.Errorf("%q: got %q, want %q", raw, s.DownloadDir, want)
+		}
+	}
+}
+
 // Don't hit live music-provider quality probes in the settings response.
 func TestSettingsPolicy(t *testing.T) {
-	const dir = "../Documents/Downloads"
+	const dir = "Downloads"
 	req := httptest.NewRequest("POST", "http://127.0.0.1:37777/music/settings", strings.NewReader(`{"embedDownload":true,"lanControlEnabled":true,"downloadDir":"/tmp","bluetoothLyric":true}`))
 	req.AddCookie(&http.Cookie{Name: sessionCookie, Value: "valid"})
 	var saved core.WebSettings

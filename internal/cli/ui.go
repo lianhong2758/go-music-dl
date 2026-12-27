@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"os"
@@ -9,7 +10,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/charmbracelet/bubbles/progress"
@@ -19,24 +19,12 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/guohuiyuan/go-music-dl/core"
-	"github.com/guohuiyuan/music-lib/apple"
-	"github.com/guohuiyuan/music-lib/bilibili"
-	"github.com/guohuiyuan/music-lib/fivesing"
-	"github.com/guohuiyuan/music-lib/jamendo"
-	"github.com/guohuiyuan/music-lib/joox"
-	"github.com/guohuiyuan/music-lib/kugou"
-	"github.com/guohuiyuan/music-lib/kuwo"
-	"github.com/guohuiyuan/music-lib/migu"
+	"github.com/guohuiyuan/go-music-dl/internal/web"
 	"github.com/guohuiyuan/music-lib/model"
-	"github.com/guohuiyuan/music-lib/netease"
-	"github.com/guohuiyuan/music-lib/qianqian"
-	"github.com/guohuiyuan/music-lib/qq"
-	"github.com/guohuiyuan/music-lib/spotify"
 )
 
 // --- 常量与样式 ---
 const (
-	UA_Common                = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
 	searchTypeSong           = "song"
 	searchTypePlaylist       = "playlist"
 	searchTypeAlbum          = "album"
@@ -73,24 +61,6 @@ var (
 
 	checkedStyle = lipgloss.NewStyle().Foreground(greenColor).Bold(true)
 )
-
-// --- Cookie 管理 ---
-type CookieManager struct {
-}
-
-var cm = &CookieManager{}
-
-func (m *CookieManager) Load() {
-	core.CM.Load()
-}
-
-func (m *CookieManager) Get(source string) string {
-	return core.CM.Get(source)
-}
-
-func (m *CookieManager) GetAll() map[string]string {
-	return core.CM.GetAll()
-}
 
 func nextSearchType(current string) string {
 	switch current {
@@ -151,411 +121,7 @@ func collectionCountLabel(searchType string) string {
 }
 
 func defaultSourcesForSearchType(searchType string) []string {
-	switch searchType {
-	case searchTypePlaylist:
-		return core.GetPlaylistSourceNames()
-	case searchTypeAlbum:
-		return core.GetAlbumSourceNames()
-	default:
-		return core.GetDefaultSourceNames()
-	}
-}
-
-// --- 工厂函数 ---
-
-func getSearchFunc(source string) func(string) ([]model.Song, error) {
-	c := cm.Get(source)
-	switch source {
-	case "netease":
-		return netease.New(c).Search
-	case "qq":
-		return qq.New(c).Search
-	case "kugou":
-		return kugou.New(c).Search
-	case "kuwo":
-		return kuwo.New(c).Search
-	case "migu":
-		return migu.New(c).Search
-	case "soda":
-		return core.NewSodaClient(c).Search
-	case "bilibili":
-		return bilibili.New(c).Search
-	case "fivesing":
-		return fivesing.New(c).Search
-	case "jamendo":
-		return jamendo.New(c).Search
-	case "joox":
-		return joox.New(c).Search
-	case "qianqian":
-		return qianqian.New(c).Search
-	case "apple":
-		return apple.New(c).Search
-	case "spotify":
-		return spotify.New(c).Search
-	default:
-		return nil
-	}
-}
-
-func getDownloadFunc(source string) func(*model.Song) (string, error) {
-	c := cm.Get(source)
-	switch source {
-	case "netease":
-		return netease.New(c).GetDownloadURL
-	case "qq":
-		return qq.New(c).GetDownloadURL
-	case "kugou":
-		return kugou.New(c).GetDownloadURL
-	case "kuwo":
-		return kuwo.New(c).GetDownloadURL
-	case "migu":
-		return migu.New(c).GetDownloadURL
-	case "soda":
-		return core.NewSodaClient(c).GetDownloadURL
-	case "bilibili":
-		return bilibili.New(c).GetDownloadURL
-	case "fivesing":
-		return fivesing.New(c).GetDownloadURL
-	case "jamendo":
-		return jamendo.New(c).GetDownloadURL
-	case "joox":
-		return joox.New(c).GetDownloadURL
-	case "qianqian":
-		return qianqian.New(c).GetDownloadURL
-	case "apple":
-		return apple.New(c).GetDownloadURL
-	case "spotify":
-		return spotify.New(c).GetDownloadURL
-	default:
-		return nil
-	}
-}
-
-func getLyricFunc(source string) func(*model.Song) (string, error) {
-	c := cm.Get(source)
-	switch source {
-	case "netease":
-		return netease.New(c).GetLyrics
-	case "qq":
-		return qq.New(c).GetLyrics
-	case "kugou":
-		return kugou.New(c).GetLyrics
-	case "kuwo":
-		return kuwo.New(c).GetLyrics
-	case "migu":
-		return migu.New(c).GetLyrics
-	case "soda":
-		return core.NewSodaClient(c).GetLyrics
-	case "bilibili":
-		return bilibili.New(c).GetLyrics
-	case "fivesing":
-		return fivesing.New(c).GetLyrics
-	case "jamendo":
-		return jamendo.New(c).GetLyrics
-	case "joox":
-		return joox.New(c).GetLyrics
-	case "qianqian":
-		return qianqian.New(c).GetLyrics
-	case "apple":
-		return apple.New(c).GetLyrics
-	case "spotify":
-		return spotify.New(c).GetLyrics
-	default:
-		return nil
-	}
-}
-
-// 新增：Parse 工厂函数
-func getParseFunc(source string) func(string) (*model.Song, error) {
-	c := cm.Get(source)
-	switch source {
-	case "netease":
-		return netease.New(c).Parse
-	case "qq":
-		return qq.New(c).Parse
-	case "kugou":
-		return kugou.New(c).Parse
-	case "kuwo":
-		return kuwo.New(c).Parse
-	case "migu":
-		return migu.New(c).Parse
-	case "soda":
-		return core.NewSodaClient(c).Parse
-	case "bilibili":
-		return bilibili.New(c).Parse
-	case "fivesing":
-		return fivesing.New(c).Parse
-	case "jamendo":
-		return jamendo.New(c).Parse
-	case "joox":
-		return joox.New(c).Parse
-	case "qianqian":
-		return qianqian.New(c).Parse
-	case "apple":
-		return apple.New(c).Parse
-	case "spotify":
-		return spotify.New(c).Parse
-	default:
-		return nil
-	}
-}
-
-// 新增：歌单搜索工厂
-func getPlaylistSearchFunc(source string) func(string) ([]model.Playlist, error) {
-	c := cm.Get(source)
-	switch source {
-	case "netease":
-		return netease.New(c).SearchPlaylist
-	case "qq":
-		return qq.New(c).SearchPlaylist
-	case "kugou":
-		return kugou.New(c).SearchPlaylist
-	case "kuwo":
-		return kuwo.New(c).SearchPlaylist
-	case "migu":
-		return migu.New(c).SearchPlaylist
-	case "jamendo":
-		return jamendo.New(c).SearchPlaylist
-	case "joox":
-		return joox.New(c).SearchPlaylist
-	case "qianqian":
-		return qianqian.New(c).SearchPlaylist
-	case "bilibili":
-		return bilibili.New(c).SearchPlaylist
-	case "soda":
-		return core.NewSodaClient(c).SearchPlaylist
-	case "fivesing":
-		return fivesing.New(c).SearchPlaylist
-	case "apple":
-		return apple.New(c).SearchPlaylist
-	case "spotify":
-		return spotify.New(c).SearchPlaylist
-	default:
-		return nil
-	}
-}
-
-func getAlbumSearchFunc(source string) func(string) ([]model.Playlist, error) {
-	c := cm.Get(source)
-	switch source {
-	case "netease":
-		return netease.New(c).SearchAlbum
-	case "qq":
-		return qq.New(c).SearchAlbum
-	case "kugou":
-		return kugou.New(c).SearchAlbum
-	case "kuwo":
-		return kuwo.New(c).SearchAlbum
-	case "migu":
-		return migu.New(c).SearchAlbum
-	case "jamendo":
-		return jamendo.New(c).SearchAlbum
-	case "joox":
-		return joox.New(c).SearchAlbum
-	case "qianqian":
-		return qianqian.New(c).SearchAlbum
-	case "soda":
-		return core.NewSodaClient(c).SearchAlbum
-	case "apple":
-		return apple.New(c).SearchAlbum
-	case "spotify":
-		return spotify.New(c).SearchAlbum
-	default:
-		return nil
-	}
-}
-
-// 新增：歌单详情工厂
-func getPlaylistDetailFunc(source string) func(string) ([]model.Song, error) {
-	c := cm.Get(source)
-	switch source {
-	case "netease":
-		return netease.New(c).GetPlaylistSongs
-	case "qq":
-		return qq.New(c).GetPlaylistSongs
-	case "kugou":
-		return kugou.New(c).GetPlaylistSongs
-	case "kuwo":
-		return kuwo.New(c).GetPlaylistSongs
-	case "migu":
-		return migu.New(c).GetPlaylistSongs
-	case "jamendo":
-		return jamendo.New(c).GetPlaylistSongs
-	case "joox":
-		return joox.New(c).GetPlaylistSongs
-	case "qianqian":
-		return qianqian.New(c).GetPlaylistSongs
-	case "bilibili":
-		return bilibili.New(c).GetPlaylistSongs
-	case "soda":
-		return core.NewSodaClient(c).GetPlaylistSongs
-	case "fivesing":
-		return fivesing.New(c).GetPlaylistSongs
-	case "apple":
-		return apple.New(c).GetPlaylistSongs
-	case "spotify":
-		return spotify.New(c).GetPlaylistSongs
-	default:
-		return nil
-	}
-}
-
-func getAlbumDetailFunc(source string) func(string) ([]model.Song, error) {
-	c := cm.Get(source)
-	switch source {
-	case "netease":
-		return netease.New(c).GetAlbumSongs
-	case "qq":
-		return qq.New(c).GetAlbumSongs
-	case "kugou":
-		return kugou.New(c).GetAlbumSongs
-	case "kuwo":
-		return kuwo.New(c).GetAlbumSongs
-	case "migu":
-		return migu.New(c).GetAlbumSongs
-	case "jamendo":
-		return jamendo.New(c).GetAlbumSongs
-	case "joox":
-		return joox.New(c).GetAlbumSongs
-	case "qianqian":
-		return qianqian.New(c).GetAlbumSongs
-	case "soda":
-		return core.NewSodaClient(c).GetAlbumSongs
-	case "apple":
-		return apple.New(c).GetAlbumSongs
-	case "spotify":
-		return spotify.New(c).GetAlbumSongs
-	default:
-		return nil
-	}
-}
-
-// 新增：每日推荐歌单工厂 (仅支持 qq, netease, kuwo, kugou)
-func getRecommendFunc(source string) func() ([]model.Playlist, error) {
-	c := cm.Get(source)
-	switch source {
-	case "netease":
-		return netease.New(c).GetRecommendedPlaylists
-	case "qq":
-		return qq.New(c).GetRecommendedPlaylists
-	case "kugou":
-		return kugou.New(c).GetRecommendedPlaylists
-	case "kuwo":
-		return kuwo.New(c).GetRecommendedPlaylists
-	case "spotify":
-		return spotify.New(c).GetRecommendedPlaylists
-	default:
-		return nil
-	}
-}
-
-// 新增：歌单解析工厂
-func getParsePlaylistFunc(source string) func(string) (*model.Playlist, []model.Song, error) {
-	c := cm.Get(source)
-	switch source {
-	case "netease":
-		return netease.New(c).ParsePlaylist
-	case "qq":
-		return qq.New(c).ParsePlaylist
-	case "kugou":
-		return kugou.New(c).ParsePlaylist
-	case "kuwo":
-		return kuwo.New(c).ParsePlaylist
-	case "migu":
-		return migu.New(c).ParsePlaylist
-	case "jamendo":
-		return jamendo.New(c).ParsePlaylist
-	case "joox":
-		return joox.New(c).ParsePlaylist
-	case "qianqian":
-		return qianqian.New(c).ParsePlaylist
-	case "bilibili":
-		return bilibili.New(c).ParsePlaylist
-	case "soda":
-		return core.NewSodaClient(c).ParsePlaylist
-	case "fivesing":
-		return fivesing.New(c).ParsePlaylist
-	case "apple":
-		return apple.New(c).ParsePlaylist
-	case "spotify":
-		return spotify.New(c).ParsePlaylist
-	default:
-		return nil
-	}
-}
-
-func getParseAlbumFunc(source string) func(string) (*model.Playlist, []model.Song, error) {
-	c := cm.Get(source)
-	switch source {
-	case "netease":
-		return netease.New(c).ParseAlbum
-	case "qq":
-		return qq.New(c).ParseAlbum
-	case "kugou":
-		return kugou.New(c).ParseAlbum
-	case "kuwo":
-		return kuwo.New(c).ParseAlbum
-	case "migu":
-		return migu.New(c).ParseAlbum
-	case "jamendo":
-		return jamendo.New(c).ParseAlbum
-	case "joox":
-		return joox.New(c).ParseAlbum
-	case "qianqian":
-		return qianqian.New(c).ParseAlbum
-	case "soda":
-		return core.NewSodaClient(c).ParseAlbum
-	case "apple":
-		return apple.New(c).ParseAlbum
-	case "spotify":
-		return spotify.New(c).ParseAlbum
-	default:
-		return nil
-	}
-}
-
-// 新增：自动检测链接来源
-func detectSource(link string) string {
-	if strings.Contains(link, "163.com") {
-		return "netease"
-	}
-	if strings.Contains(link, "qq.com") {
-		return "qq"
-	}
-	if strings.Contains(link, "kugou.com") {
-		return "kugou"
-	}
-	if strings.Contains(link, "kuwo.cn") {
-		return "kuwo"
-	}
-	if strings.Contains(link, "migu.cn") {
-		return "migu"
-	}
-	if strings.Contains(link, "joox.com") {
-		return "joox"
-	}
-	if strings.Contains(link, "bilibili.com") || strings.Contains(link, "b23.tv") {
-		return "bilibili"
-	}
-	if strings.Contains(link, "douyin.com") || strings.Contains(link, "qishui") {
-		return "soda"
-	}
-	if strings.Contains(link, "91q.com") {
-		return "qianqian"
-	}
-	if strings.Contains(link, "5sing") {
-		return "fivesing"
-	}
-	if strings.Contains(link, "jamendo.com") {
-		return "jamendo"
-	}
-	if strings.Contains(link, "music.apple.com") || strings.Contains(link, "itunes.apple.com") {
-		return "apple"
-	}
-	if strings.Contains(link, "open.spotify.com") || strings.HasPrefix(strings.TrimSpace(link), "spotify:") {
-		return "spotify"
-	}
-	return ""
+	return core.DefaultSourcesForSearchType(searchType)
 }
 
 // --- 程序状态 ---
@@ -603,8 +169,10 @@ type modelState struct {
 	switchTotal int
 	switched    int
 
-	err       error
-	statusMsg string // 底部状态栏消息
+	err                        error
+	statusMsg                  string // 底部状态栏消息
+	cancelUpdate               context.CancelFunc
+	updateOffer, updateMessage string
 
 	// 试听播放 (ffplay)
 	playCmd      *exec.Cmd // 当前 ffplay 进程
@@ -619,7 +187,7 @@ type modelState struct {
 // 启动 UI 的入口
 func StartUI(initialKeyword string, sources []string, outDir string, withCover bool, withLyrics bool) {
 	// 1. 加载 Cookies
-	cm.Load()
+	core.LoadSourceCookies()
 
 	ti := textinput.New()
 	ti.Placeholder = "输入歌名、歌手或粘贴分享链接 (Tab 切换搜歌单)..."
@@ -675,9 +243,25 @@ func (m modelState) Init() tea.Cmd {
 	return tea.Batch(cmds...)
 }
 
+type updateResult struct{ message, version string }
+
 func (m modelState) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
+	case updateResult:
+		m.cancelUpdate = nil
+		m.updateOffer, m.updateMessage = msg.version, msg.message
+		if msg.version != "" {
+			m.updateMessage += "，再按 F8 安装，Esc 取消"
+		}
+		return m, nil
 	case tea.KeyMsg:
+		if m.cancelUpdate != nil {
+			if msg.Type == tea.KeyEsc || msg.String() == "ctrl+c" {
+				m.cancelUpdate()
+				m.updateMessage = "正在取消更新…"
+			}
+			return m, nil
+		}
 		if msg.String() == "ctrl+c" {
 			m.stopPlayback()
 			return m, tea.Quit
@@ -717,6 +301,32 @@ func (m modelState) updateInput(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmd tea.Cmd
 	switch msg := msg.(type) {
 	case tea.KeyMsg:
+		if msg.Type == tea.KeyF8 {
+			expected := m.updateOffer
+			ctx, cancel := context.WithCancel(context.Background())
+			m.cancelUpdate = cancel
+			m.updateMessage = "正在检查新版…"
+			if expected != "" {
+				m.updateMessage = "正在下载、校验并安装，Esc 取消…"
+			}
+			return m, func() tea.Msg {
+				defer cancel()
+				message, version, err := web.UpdateCLI(ctx, expected == "", expected)
+				if err != nil && ctx.Err() != nil {
+					return updateResult{message: "已取消更新"}
+				}
+				if err != nil {
+					return updateResult{message: err.Error()}
+				}
+				return updateResult{message: message, version: version}
+			}
+		}
+		if m.updateOffer != "" {
+			m.updateOffer, m.updateMessage = "", ""
+			if msg.Type == tea.KeyEsc {
+				return m, nil
+			}
+		}
 		if msg.Type == tea.KeyTab {
 			m.searchType = nextSearchType(m.searchType)
 			m.textInput.Placeholder = placeholderForSearchType(m.searchType)
@@ -736,7 +346,7 @@ func (m modelState) updateInput(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if strings.TrimSpace(val) != "" {
 				m.state = stateLoading
 				// 重新加载 Cookie 以防外部文件变动
-				cm.Load()
+				core.LoadSourceCookies()
 				// 清空旧数据
 				m.songs = nil
 				m.playlists = nil
@@ -756,7 +366,7 @@ func (m modelState) updateInput(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.playlists = nil
 			m.statusMsg = "正在获取每日推荐歌单..."
 			// 重新加载 Cookie 以防外部文件变动
-			cm.Load()
+			core.LoadSourceCookies()
 			return m, tea.Batch(m.spinner.Tick, recommendPlaylistsCmd(m.sources))
 		}
 	}
@@ -798,6 +408,9 @@ func (m modelState) updateLoading(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case playlistResultMsg:
+		if len(msg) > 0 && msg[0].Source == "bilibili" && msg[0].Extra["type"] == "favorite" {
+			m.searchType = searchTypePlaylist
+		}
 		m.playlists = msg
 		m.songs = nil
 		m.state = statePlaylistResult
@@ -838,21 +451,13 @@ func (m modelState) updatePlaylistResult(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.textInput.Focus()
 			return m, textinput.Blink
 		case "enter":
-			if len(m.playlists) > 0 {
+			if m.cursor >= 0 && m.cursor < len(m.playlists) {
 				target := m.playlists[m.cursor]
-				if m.searchType == searchTypePlaylist || m.searchType == searchTypeAlbum {
-					m.state = stateLoading
-					m.statusMsg = fmt.Sprintf("正在获取%s [%s] 详情...", collectionLabel(m.searchType), target.Name)
-					return m, tea.Batch(
-						m.spinner.Tick,
-						fetchCollectionSongsCmd(target.ID, target.Source, m.searchType),
-					)
-				}
 				m.state = stateLoading
-				m.statusMsg = fmt.Sprintf("正在获取歌单 [%s] 详情...", target.Name)
+				m.statusMsg = fmt.Sprintf("正在获取%s [%s] 详情...", collectionLabel(m.searchType), target.Name)
 				return m, tea.Batch(
 					m.spinner.Tick,
-					fetchPlaylistSongsCmd(target.ID, target.Source),
+					fetchCollectionSongsCmd(target.ID, target.Source, m.searchType),
 				)
 			}
 		}
@@ -920,22 +525,30 @@ func (m modelState) updateList(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		case "enter":
-			if len(m.selected) == 0 {
-				m.selected[m.cursor] = struct{}{}
+			if len(m.selected) == 0 && m.cursor >= 0 && m.cursor < len(m.songs) {
+				m.selected = map[int]struct{}{m.cursor: {}}
 			}
-
-			m.downloadQueue = []model.Song{}
-			for idx := range m.selected {
-				if idx >= 0 && idx < len(m.songs) {
-					m.downloadQueue = append(m.downloadQueue, m.songs[idx])
+			m.downloadQueue = nil
+			keys := make([]string, 0, len(m.selected))
+			for i := range m.songs {
+				if _, selected := m.selected[i]; selected {
+					m.downloadQueue = append(m.downloadQueue, m.songs[i])
+					keys = append(keys, core.SongKey(&m.songs[i]))
 				}
 			}
-
+			if len(m.downloadQueue) == 0 {
+				return m, nil
+			}
+			index, err := core.LoadDownloadDedupKeys(keys)
+			if err != nil {
+				m.statusMsg = fmt.Sprintf("读取下载记录失败: %v", err)
+				return m, nil
+			}
+			m.allSongsSet = index
 			m.totalToDl = len(m.downloadQueue)
 			m.downloaded = 0
 			m.skipped = 0
 			m.failed = 0
-			m.allSongsSet, _ = core.LoadDownloadDedupSet()
 
 			skipCount := core.CountSkippable(m.downloadQueue, m.allSongsSet, m.outDir)
 			m.state = stateConfirmDownload
@@ -1106,44 +719,31 @@ func (m modelState) updateSwitching(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 // --- 辅助命令 ---
 
-// 核心改进：探测歌曲详情（填充大小和码率）
-func probeSongDetails(song *model.Song) {
-	dlFunc := getDownloadFunc(song.Source)
-	if dlFunc == nil {
-		song.IsInvalid = true
-		return
+func probeSongDetails(song *model.Song) (playable bool) {
+	if song == nil {
+		return false
 	}
-
+	defer func() { song.IsInvalid = !playable }()
+	dlFunc := core.GetProbeURLFunc(song.Source)
+	if dlFunc == nil {
+		return false
+	}
 	urlStr, err := dlFunc(song)
 	if err != nil || urlStr == "" {
-		song.IsInvalid = true
-		return
+		return false
 	}
-
-	req, _ := http.NewRequest("GET", urlStr, nil)
-	req.Header.Set("Range", "bytes=0-1") // 只请求前2字节
-	req.Header.Set("User-Agent", UA_Common)
-	if song.Source == "bilibili" {
-		req.Header.Set("Referer", "https://www.bilibili.com/")
+	req, err := core.BuildSourceRequest(http.MethodGet, urlStr, song.Source, "bytes=0-1")
+	if err != nil {
+		return false
 	}
-	if song.Source == "migu" {
-		req.Header.Set("Referer", "http://music.migu.cn/")
-	}
-	if song.Source == "qq" {
-		req.Header.Set("Referer", "http://y.qq.com")
-	}
-
 	client := &http.Client{Timeout: 5 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
-		song.IsInvalid = true
-		return
+		return false
 	}
 	defer resp.Body.Close()
-
-	if resp.StatusCode != 200 && resp.StatusCode != 206 {
-		song.IsInvalid = true
-		return
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
+		return false
 	}
 
 	var size int64
@@ -1153,7 +753,7 @@ func probeSongDetails(song *model.Song) {
 		fmt.Sscanf(parts[1], "%d", &size)
 	}
 	// 降级使用 Content-Length
-	if size == 0 {
+	if size == 0 && resp.StatusCode == http.StatusOK {
 		size = resp.ContentLength
 	}
 
@@ -1161,9 +761,10 @@ func probeSongDetails(song *model.Song) {
 		song.Size = size
 		// 计算码率: Size(bytes) * 8 / Duration(seconds) / 1000 = kbps
 		if song.Duration > 0 {
-			song.Bitrate = int((size * 8) / int64(song.Duration) / 1000)
+			song.Bitrate = int(size / 125 / int64(song.Duration))
 		}
 	}
+	return true
 }
 
 // 批量并发探测
@@ -1173,10 +774,10 @@ func probeSongsBatch(songs []model.Song) {
 
 	for i := range songs {
 		if songs[i].Size == 0 {
+			sem <- struct{}{}
 			wg.Add(1)
 			go func(s *model.Song) {
 				defer wg.Done()
-				sem <- struct{}{}        // 获取令牌
 				defer func() { <-sem }() // 释放令牌
 				probeSongDetails(s)
 			}(&songs[i])
@@ -1189,23 +790,42 @@ func probeSongsBatch(songs []model.Song) {
 func searchCmd(keyword string, searchType string, sources []string) tea.Cmd {
 	return func() tea.Msg {
 		// 1. 链接解析模式
-		if strings.HasPrefix(keyword, "http") {
-			src := detectSource(keyword)
+		keyword = core.BilibiliShareURL(keyword)
+		if strings.HasPrefix(keyword, "http") || strings.HasPrefix(keyword, "spotify:") {
+			uid, mediaID := core.BilibiliFavoriteIDs(keyword)
+			if mediaID != "" {
+				_, songs, err := core.GetParsePlaylistFunc("bilibili")(keyword)
+				if err != nil {
+					return searchErrorMsg(err)
+				}
+				return searchResultMsg(songs)
+			}
+			if uid != "" {
+				folders, err := core.BilibiliFavoriteFolders(uid)
+				if err != nil {
+					return searchErrorMsg(err)
+				}
+				if len(folders) == 0 {
+					return searchErrorMsg(fmt.Errorf("该用户没有可见的B站收藏夹"))
+				}
+				return playlistResultMsg(folders)
+			}
+			src := core.DetectSource(keyword)
 			if src == "" {
 				return searchErrorMsg(fmt.Errorf("不支持该链接的解析，或无法识别来源"))
 			}
 
 			// 优先尝试单曲解析
-			parseFn := getParseFunc(src)
+			parseFn := core.GetParseFunc(src)
 			if parseFn != nil {
-				if song, err := parseFn(keyword); err == nil {
+				if song, err := parseFn(keyword); err == nil && song != nil {
 					probeSongDetails(song)
 					return searchResultMsg([]model.Song{*song})
 				}
 			}
 
 			// 尝试歌单解析
-			parsePlFn := getParsePlaylistFunc(src)
+			parsePlFn := core.GetParsePlaylistFunc(src)
 			if parsePlFn != nil {
 				if _, songs, err := parsePlFn(keyword); err == nil && len(songs) > 0 {
 					probeSongsBatch(songs)
@@ -1213,7 +833,7 @@ func searchCmd(keyword string, searchType string, sources []string) tea.Cmd {
 				}
 			}
 
-			parseAlbumFn := getParseAlbumFunc(src)
+			parseAlbumFn := core.GetParseAlbumFunc(src)
 			if parseAlbumFn != nil {
 				if _, songs, err := parseAlbumFn(keyword); err == nil && len(songs) > 0 {
 					probeSongsBatch(songs)
@@ -1230,92 +850,35 @@ func searchCmd(keyword string, searchType string, sources []string) tea.Cmd {
 			targetSources = defaultSourcesForSearchType(searchType)
 		}
 
-		var wg sync.WaitGroup
-		var mu sync.Mutex
-
-		// 2.1 歌单搜索
-		if searchType == "playlist" {
-			var allPlaylists []model.Playlist
-			for _, src := range targetSources {
-				fn := getPlaylistSearchFunc(src)
-				if fn == nil {
-					continue
-				}
-				wg.Add(1)
-				go func(s string, f func(string) ([]model.Playlist, error)) {
-					defer wg.Done()
-					if res, err := f(keyword); err == nil {
-						for i := range res {
-							res[i].Source = s
-						}
-						mu.Lock()
-						allPlaylists = append(allPlaylists, res...)
-						mu.Unlock()
-					}
-				}(src, fn)
+		ctx := context.Background()
+		var failures map[string]string
+		if isCollectionSearchType(searchType) {
+			search := core.SearchPlaylists
+			if searchType == searchTypeAlbum {
+				search = core.SearchAlbums
 			}
-			wg.Wait()
-			if len(allPlaylists) == 0 {
-				return searchErrorMsg(fmt.Errorf("未找到歌单"))
+			var collections []model.Playlist
+			collections, failures = search(ctx, keyword, targetSources)
+			if len(collections) > 0 {
+				return playlistResultMsg(collections)
 			}
-			return playlistResultMsg(allPlaylists)
+		} else {
+			var songs []model.Song
+			songs, failures = core.SearchSongs(ctx, keyword, targetSources)
+			if len(songs) > 0 {
+				return searchResultMsg(songs)
+			}
 		}
-
-		// 2.2 单曲搜索
-		if searchType == searchTypeAlbum {
-			var allAlbums []model.Playlist
-			for _, src := range targetSources {
-				fn := getAlbumSearchFunc(src)
-				if fn == nil {
-					continue
-				}
-				wg.Add(1)
-				go func(s string, f func(string) ([]model.Playlist, error)) {
-					defer wg.Done()
-					if res, err := f(keyword); err == nil {
-						for i := range res {
-							res[i].Source = s
-						}
-						mu.Lock()
-						allAlbums = append(allAlbums, res...)
-						mu.Unlock()
-					}
-				}(src, fn)
-			}
-			wg.Wait()
-			if len(allAlbums) == 0 {
-				return searchErrorMsg(fmt.Errorf("未找到专辑"))
-			}
-			return playlistResultMsg(allAlbums)
-		}
-
-		var allSongs []model.Song
+		var messages []string
 		for _, src := range targetSources {
-			fn := getSearchFunc(src)
-			if fn == nil {
-				continue
+			if reason := failures[src]; reason != "" {
+				messages = append(messages, core.GetSourceDescription(src)+": "+reason)
 			}
-
-			wg.Add(1)
-			go func(s string, f func(string) ([]model.Song, error)) {
-				defer wg.Done()
-				res, err := f(keyword)
-				if err == nil && len(res) > 0 {
-					for i := range res {
-						res[i].Source = s
-					}
-					mu.Lock()
-					allSongs = append(allSongs, res...)
-					mu.Unlock()
-				}
-			}(src, fn)
 		}
-		wg.Wait()
-
-		if len(allSongs) == 0 {
-			return searchErrorMsg(fmt.Errorf("未找到结果"))
+		if len(messages) > 0 {
+			return searchErrorMsg(fmt.Errorf("%s", strings.Join(messages, "；")))
 		}
-		return searchResultMsg(allSongs)
+		return searchErrorMsg(fmt.Errorf("未找到%s", searchTypeLabel(searchType)))
 	}
 }
 
@@ -1331,7 +894,7 @@ func recommendPlaylistsCmd(sources []string) tea.Cmd {
 		var allPlaylists []model.Playlist
 
 		for _, src := range targetSources {
-			fn := getRecommendFunc(src)
+			fn := core.GetRecommendFunc(src)
 			if fn == nil {
 				continue
 			}
@@ -1362,9 +925,9 @@ func fetchCollectionSongsCmd(id, source, searchType string) tea.Cmd {
 		var fn func(string) ([]model.Song, error)
 		switch searchType {
 		case searchTypeAlbum:
-			fn = getAlbumDetailFunc(source)
+			fn = core.GetAlbumDetailFunc(source)
 		default:
-			fn = getPlaylistDetailFunc(source)
+			fn = core.GetPlaylistDetailFunc(source)
 		}
 		if fn == nil {
 			return searchErrorMsg(fmt.Errorf("%s 源暂不支持%s详情", source, collectionLabel(searchType)))
@@ -1377,16 +940,13 @@ func fetchCollectionSongsCmd(id, source, searchType string) tea.Cmd {
 			return searchErrorMsg(fmt.Errorf("歌单为空"))
 		}
 
-		// 批量探测详情
-		probeSongsBatch(songs)
+		// 收藏夹已提供视频元数据，大歌单无需逐条请求播放地址。
+		if source != "bilibili" || !strings.HasPrefix(id, "fav:") {
+			probeSongsBatch(songs)
+		}
 
 		return searchResultMsg(songs)
 	}
-}
-
-// 单曲下载命令
-func fetchPlaylistSongsCmd(id, source string) tea.Cmd {
-	return fetchCollectionSongsCmd(id, source, searchTypePlaylist)
 }
 
 func downloadNextCmd(queue []model.Song, outDir string, withCover bool, withLyrics bool, allSongsSet core.DownloadDedupIndex) tea.Cmd {
@@ -1452,12 +1012,6 @@ func (m *modelState) startPlayback(song model.Song) error {
 	return nil
 }
 
-// 内部下载实现（支持去重检查和记录）
-func downloadSongWithCookie(song *model.Song, outDir string, withCover bool, withLyrics bool, allSongsSet core.DownloadDedupIndex) error {
-	_, err := core.DownloadWithDedupCheck(song, outDir, withCover, withLyrics, allSongsSet)
-	return err
-}
-
 // --- 换源逻辑（与 Web 相同约束） ---
 type switchCandidate struct {
 	song    model.Song
@@ -1490,7 +1044,7 @@ func findBestSwitchSong(current model.Song) (model.Song, error) {
 		if src == "soda" || src == "fivesing" || src == "spotify" {
 			continue
 		}
-		fn := getSearchFunc(src)
+		fn := core.GetSearchFunc(src)
 		if fn == nil {
 			continue
 		}
@@ -1513,15 +1067,15 @@ func findBestSwitchSong(current model.Song) (model.Song, error) {
 			for i := 0; i < limit; i++ {
 				cand := res[i]
 				cand.Source = s
-				score := calcSongSimilarity(current.Name, current.Artist, cand.Name, cand.Artist)
+				score := core.CalcSongSimilarity(current.Name, current.Artist, cand.Name, cand.Artist)
 				if score <= 0 {
 					continue
 				}
 
 				durDiff := 0
 				if current.Duration > 0 && cand.Duration > 0 {
-					durDiff = intAbs(current.Duration - cand.Duration)
-					if !isDurationClose(current.Duration, cand.Duration) {
+					durDiff = core.IntAbs(current.Duration - cand.Duration)
+					if !core.IsDurationClose(current.Duration, cand.Duration) {
 						continue
 					}
 				}
@@ -1555,172 +1109,17 @@ func findBestSwitchSong(current model.Song) (model.Song, error) {
 }
 
 func validatePlayable(song *model.Song) bool {
-	if song == nil || song.ID == "" || song.Source == "" {
-		return false
-	}
-	if song.Source == "soda" || song.Source == "fivesing" {
-		return false
-	}
-
-	fn := getDownloadFunc(song.Source)
-	if fn == nil {
-		return false
-	}
-	urlStr, err := fn(song)
-	if err != nil || urlStr == "" {
-		return false
-	}
-
-	req, _ := http.NewRequest("GET", urlStr, nil)
-	req.Header.Set("Range", "bytes=0-1")
-	req.Header.Set("User-Agent", UA_Common)
-	if song.Source == "bilibili" {
-		req.Header.Set("Referer", "https://www.bilibili.com/")
-	}
-	if song.Source == "migu" {
-		req.Header.Set("Referer", "http://music.migu.cn/")
-	}
-	if song.Source == "qq" {
-		req.Header.Set("Referer", "http://y.qq.com")
-	}
-
-	client := &http.Client{Timeout: 5 * time.Second}
-	resp, err := client.Do(req)
-	if err != nil {
-		return false
-	}
-	defer resp.Body.Close()
-
-	return resp.StatusCode == 200 || resp.StatusCode == 206
+	return song != nil && song.ID != "" && song.Source != "soda" && song.Source != "fivesing" && probeSongDetails(song)
 }
 
-func calcSongSimilarity(name, artist, candName, candArtist string) float64 {
-	nameA := normalizeText(name)
-	nameB := normalizeText(candName)
-	if nameA == "" || nameB == "" {
-		return 0
-	}
-	nameSim := similarityScore(nameA, nameB)
-
-	artistA := normalizeText(artist)
-	artistB := normalizeText(candArtist)
-	if artistA == "" || artistB == "" {
-		return nameSim
-	}
-
-	artistSim := similarityScore(artistA, artistB)
-	return nameSim*0.7 + artistSim*0.3
-}
-
-func normalizeText(s string) string {
-	if s == "" {
+func truncate(s string, maxLen int) string {
+	if maxLen <= 0 {
 		return ""
 	}
-	s = strings.ToLower(s)
-	var b strings.Builder
-	for _, r := range s {
-		if unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.In(r, unicode.Han) {
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
-}
-
-func similarityScore(a, b string) float64 {
-	if a == b {
-		return 1
-	}
-	if a == "" || b == "" {
-		return 0
-	}
-	la := len([]rune(a))
-	lb := len([]rune(b))
-	maxLen := la
-	if lb > maxLen {
-		maxLen = lb
-	}
-	if maxLen == 0 {
-		return 0
-	}
-	dist := levenshteinDistance(a, b)
-	if dist >= maxLen {
-		return 0
-	}
-	return 1 - float64(dist)/float64(maxLen)
-}
-
-func levenshteinDistance(a, b string) int {
-	ra := []rune(a)
-	rb := []rune(b)
-	la := len(ra)
-	lb := len(rb)
-	if la == 0 {
-		return lb
-	}
-	if lb == 0 {
-		return la
-	}
-
-	prev := make([]int, lb+1)
-	cur := make([]int, lb+1)
-	for j := 0; j <= lb; j++ {
-		prev[j] = j
-	}
-	for i := 1; i <= la; i++ {
-		cur[0] = i
-		for j := 1; j <= lb; j++ {
-			cost := 0
-			if ra[i-1] != rb[j-1] {
-				cost = 1
-			}
-			del := prev[j] + 1
-			ins := cur[j-1] + 1
-			sub := prev[j-1] + cost
-			cur[j] = del
-			if ins < cur[j] {
-				cur[j] = ins
-			}
-			if sub < cur[j] {
-				cur[j] = sub
-			}
-		}
-		prev, cur = cur, prev
-	}
-	return prev[lb]
-}
-
-func isDurationClose(a, b int) bool {
-	if a <= 0 || b <= 0 {
-		return true
-	}
-	diff := intAbs(a - b)
-	if diff <= 10 {
-		return true
-	}
-	maxAllowed := int(float64(a) * 0.15)
-	if maxAllowed < 10 {
-		maxAllowed = 10
-	}
-	return diff <= maxAllowed
-}
-
-func intAbs(x int) int {
-	if x < 0 {
-		return -x
-	}
-	return x
-}
-
-// ... truncate, getSourceDisplay, View, renderTable 保持不变 ...
-func truncate(s string, maxLen int) string {
 	if utf8.RuneCountInString(s) <= maxLen {
 		return s
 	}
-	runes := []rune(s)
-	if len(runes) > maxLen {
-		return string(runes[:maxLen-1]) + "…"
-	}
-	return s
+	return string([]rune(s)[:maxLen-1]) + "…"
 }
 
 func getSourceDisplay(s []string) string {
@@ -1749,7 +1148,7 @@ func (m modelState) View() string {
 		s.WriteString(fmt.Sprintf("\n\n(当前源: %v)", getSourceDisplay(m.sources)))
 		s.WriteString(fmt.Sprintf("\n(当前模式: %s搜索)", modeLabel))
 		s.WriteString("\n(按 Enter 搜索/解析, Tab 切换搜歌/歌单, w 每日推荐, Ctrl+C 退出)")
-		cookies := cm.GetAll()
+		cookies := core.CM.GetAll()
 		if len(cookies) > 0 {
 			loadedSources := make([]string, 0, len(cookies))
 			for k := range cookies {
@@ -1806,9 +1205,12 @@ func (m modelState) renderInputView() string {
 	s.WriteString(m.textInput.View())
 	s.WriteString(fmt.Sprintf("\n\n(当前源: %v)", getSourceDisplay(m.sources)))
 	s.WriteString(fmt.Sprintf("\n(当前模式: %s搜索)", searchTypeLabel(m.searchType)))
-	s.WriteString("\n(按 Enter 搜索/解析, Tab 切换单曲/歌单/专辑, w 每日推荐, Ctrl+C 退出)")
+	s.WriteString("\n(按 Enter 搜索/解析, Tab 切换单曲/歌单/专辑, w 每日推荐, F8 检查更新, Ctrl+C 退出)")
+	if m.updateMessage != "" {
+		s.WriteString("\n" + m.updateMessage)
+	}
 
-	cookies := cm.GetAll()
+	cookies := core.CM.GetAll()
 	if len(cookies) > 0 {
 		loadedSources := make([]string, 0, len(cookies))
 		for k := range cookies {
@@ -1896,58 +1298,6 @@ func (m modelState) renderTable() string {
 			renderCell(dur, colDur, style),
 			renderCell(sizeStr, colSize, style),
 			renderCell(bitrate, colBit, style),
-			renderCell(src, colSrc, style),
-		)
-		b.WriteString(row + "\n")
-	}
-	return b.String()
-}
-
-func (m modelState) renderPlaylistTable() string {
-	const (
-		colIdx     = 4
-		colTitle   = 40
-		colCount   = 10
-		colCreator = 20
-		colSrc     = 10
-	)
-	var b strings.Builder
-	header := lipgloss.JoinHorizontal(lipgloss.Left,
-		headerStyle.Width(colIdx).Render("ID"),
-		headerStyle.Width(colTitle).Render("歌单名称"),
-		headerStyle.Width(colCount).Render("歌曲数"),
-		headerStyle.Width(colCreator).Render("创建者"),
-		headerStyle.Width(colSrc).Render("来源"),
-	)
-	b.WriteString(header + "\n")
-
-	currentPage, totalPages := m.currentPageInfo(len(m.playlists))
-	b.WriteString(lipgloss.NewStyle().Foreground(subtleColor).Render(fmt.Sprintf("第 %d/%d 页，每页 %d 条", currentPage, totalPages, m.currentPageSize())) + "\n")
-
-	start, end := m.calculatePlaylistPagination()
-
-	for i := start; i < end; i++ {
-		pl := m.playlists[i]
-		isCursor := (m.cursor == i)
-
-		idxStr := fmt.Sprintf("%d", i+1)
-		title := truncate(pl.Name, colTitle-2)
-		count := fmt.Sprintf("%d", pl.TrackCount)
-		creator := truncate(pl.Creator, colCreator-2)
-		src := pl.Source
-
-		style := rowStyle
-		if isCursor {
-			style = selectedRowStyle
-		}
-		renderCell := func(text string, width int, style lipgloss.Style) string {
-			return style.Width(width).MaxHeight(1).Render(text)
-		}
-		row := lipgloss.JoinHorizontal(lipgloss.Left,
-			renderCell(idxStr, colIdx, style),
-			renderCell(title, colTitle, style),
-			renderCell(count, colCount, style),
-			renderCell(creator, colCreator, style),
 			renderCell(src, colSrc, style),
 		)
 		b.WriteString(row + "\n")

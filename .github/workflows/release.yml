@@ -1,4 +1,4 @@
-name: Release (CLI, Desktop, Android & iOS)
+name: Release (CLI & Desktop)
 
 on:
   push:
@@ -10,7 +10,7 @@ permissions:
   contents: write
 
 jobs:
-  # 1. Build macOS CLI installer packages for GoReleaser extra files
+  # 1. Build macOS CLI installers independently of GoReleaser.
   build-cli-macos-packages:
     name: Build CLI macOS packages (${{ matrix.goarch }})
     runs-on: ${{ matrix.runner }}
@@ -49,7 +49,7 @@ jobs:
       - name: Package CLI (macOS)
         run: |
           version="${GITHUB_REF_NAME#v}"
-          if [ -z "$version" ]; then
+          if [[ "$GITHUB_REF_TYPE" != tag || -z "$version" ]]; then
             version="0.1.0"
           fi
 
@@ -89,6 +89,8 @@ jobs:
       - name: Upload CLI macOS packages
         uses: actions/upload-artifact@v4
         with:
+          compression-level: 0
+          if-no-files-found: error
           name: cli-macos-packages-${{ matrix.goarch }}
           path: |
             go-music-dl_darwin_${{ matrix.goarch }}.dmg
@@ -96,8 +98,6 @@ jobs:
 
   # 2. CLI release by GoReleaser
   goreleaser:
-    needs:
-      - build-cli-macos-packages
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -109,27 +109,34 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: '1.25'
-
-      - name: Download macOS CLI packages
-        uses: actions/download-artifact@v4
+          cache: false
+      # Isolate the compiler cache from other jobs building different targets.
+      - name: Locate Go compiler cache
+        id: compiler
+        shell: bash
+        run: |
+          echo "path=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+          echo "version=$(go env GOVERSION)" >> "$GITHUB_OUTPUT"
+      - name: Cache cli compilation
+        uses: actions/cache@v4
         with:
-          pattern: cli-macos-packages-*
-          path: extra-release-assets
-          merge-multiple: true
+          path: ${{ steps.compiler.outputs.path }}
+          key: cli-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.version }}-${{ hashFiles('go.sum', 'tools/gio-cmd/go.sum') }}
+          restore-keys: |
+            cli-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.version }}-
 
       - name: Run GoReleaser
         uses: goreleaser/goreleaser-action@v5
         with:
           version: "~> v2"
-          args: release --clean
+          # Branch dispatch tests packaging and warms the default branch cache.
+          args: release --clean ${{ !startsWith(github.ref, 'refs/tags/v') && '--snapshot' || '' }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   # 3. desktop_go release assets, named like .goreleaser.yml archives
   build-desktop-go:
     name: Build desktop_go (${{ matrix.goos }}-${{ matrix.goarch }})
-    needs:
-      - goreleaser
     runs-on: ${{ matrix.runner }}
     strategy:
       matrix:
@@ -213,7 +220,7 @@ jobs:
         if: matrix.goos == 'linux'
         run: |
           version="${GITHUB_REF_NAME#v}"
-          if [ -z "$version" ]; then
+          if [[ "$GITHUB_REF_TYPE" != tag || -z "$version" ]]; then
             version="0.1.0"
           fi
 
@@ -269,7 +276,7 @@ jobs:
         if: matrix.goos == 'darwin'
         run: |
           version="${GITHUB_REF_NAME#v}"
-          if [ -z "$version" ]; then
+          if [[ "$GITHUB_REF_TYPE" != tag || -z "$version" ]]; then
             version="0.1.0"
           fi
 
@@ -324,6 +331,10 @@ jobs:
           </plist>
           EOF
 
+          if [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            plutil -replace CFBundleVersion -string "$version" "${app_dir}/Contents/Info.plist"
+            plutil -replace CFBundleShortVersionString -string "$version" "${app_dir}/Contents/Info.plist"
+          fi
           plutil -lint "${app_dir}/Contents/Info.plist"
           codesign --force --deep --sign - "${app_dir}"
           codesign --verify --deep --strict "${app_dir}"
@@ -375,42 +386,39 @@ jobs:
 
       - name: Upload desktop_go Artifacts (Linux)
         if: matrix.goos == 'linux'
-        uses: Wandalen/wretry.action@v3.8.0
+        uses: actions/upload-artifact@v4
         with:
-          attempt_limit: 5
-          attempt_delay: 10000
-          action: softprops/action-gh-release@v2
-          with: |
-            files: |
-              ${{ matrix.archive_name }}
-              music-dl-desktop-go-linux-${{ matrix.goarch }}.deb
-              music-dl-desktop-go-linux-${{ matrix.goarch }}.rpm
-              music-dl-desktop-go-linux-${{ matrix.goarch }}.AppImage
+          name: desktop-${{ github.job }}-${{ matrix.goos }}-${{ matrix.goarch }}
+          if-no-files-found: error
+          compression-level: 0
+          path: |
+            ${{ matrix.archive_name }}
+            music-dl-desktop-go-linux-${{ matrix.goarch }}.deb
+            music-dl-desktop-go-linux-${{ matrix.goarch }}.rpm
+            music-dl-desktop-go-linux-${{ matrix.goarch }}.AppImage
 
       - name: Upload desktop_go Artifacts (macOS)
         if: matrix.goos == 'darwin'
-        uses: Wandalen/wretry.action@v3.8.0
+        uses: actions/upload-artifact@v4
         with:
-          attempt_limit: 5
-          attempt_delay: 10000
-          action: softprops/action-gh-release@v2
-          with: |
-            files: |
-              ${{ matrix.archive_name }}
-              music-dl-desktop-go-macos-${{ matrix.goarch }}.dmg
-              music-dl-desktop-go-macos-${{ matrix.goarch }}.pkg
+          name: desktop-${{ github.job }}-${{ matrix.goos }}-${{ matrix.goarch }}
+          if-no-files-found: error
+          compression-level: 0
+          path: |
+            ${{ matrix.archive_name }}
+            music-dl-desktop-go-macos-${{ matrix.goarch }}.dmg
+            music-dl-desktop-go-macos-${{ matrix.goarch }}.pkg
 
       - name: Upload desktop_go Artifacts (Windows)
         if: matrix.goos == 'windows'
-        uses: Wandalen/wretry.action@v3.8.0
+        uses: actions/upload-artifact@v4
         with:
-          attempt_limit: 5
-          attempt_delay: 10000
-          action: softprops/action-gh-release@v2
-          with: |
-            files: ${{ matrix.archive_name }}
+          name: desktop-${{ github.job }}-${{ matrix.goos }}-${{ matrix.goarch }}
+          if-no-files-found: error
+          compression-level: 0
+          path: |
+            ${{ matrix.archive_name }}
 
-  # 4. Build mobile packages independently. Only the upload job needs write access.
   build-android-apk:
     uses: ./.github/workflows/android.yml
     permissions:
@@ -449,10 +457,8 @@ jobs:
         run: |
           gh release upload "$GITHUB_REF_NAME" mobile/* --repo "$GITHUB_REPOSITORY" --clobber
 
-  # 5. Windows desktop build
+  # 6. Windows desktop build
   build-windows-desktop:
-    needs:
-      - goreleaser
     runs-on: windows-latest
     strategy:
       matrix:
@@ -468,6 +474,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: '1.25'
+          cache: false
       - uses: dtolnay/rust-toolchain@1.95.0
         with:
           targets: ${{ matrix.target }}
@@ -476,6 +483,7 @@ jobs:
         uses: swatinem/rust-cache@v2
         with:
           workspaces: desktop
+          key: ${{ matrix.target }}
 
       - name: Build Go Backend
         run: |
@@ -506,18 +514,16 @@ jobs:
           if ($icon.Size.Width -lt 16 -or $icon.Size.Height -lt 16) { throw "desktop icon is unexpectedly small" }
 
       - name: Upload Artifacts
-        uses: Wandalen/wretry.action@v3.8.0
+        uses: actions/upload-artifact@v4
         with:
-          attempt_limit: 5
-          attempt_delay: 10000
-          action: softprops/action-gh-release@v2
-          with: |
-            files: music-dl-desktop-rust-windows-${{ matrix.arch_name }}.zip
+          name: desktop-${{ github.job }}-${{ matrix.arch_name }}
+          if-no-files-found: error
+          compression-level: 0
+          path: |
+            music-dl-desktop-rust-windows-${{ matrix.arch_name }}.zip
 
-  # 6. macOS desktop build
+  # 7. macOS desktop build
   build-macos:
-    needs:
-      - goreleaser
     runs-on: macos-latest
     strategy:
       matrix:
@@ -539,6 +545,7 @@ jobs:
         uses: swatinem/rust-cache@v2
         with:
           workspaces: desktop
+          key: ${{ matrix.target }}
 
       - name: Install Packaging Tools
         run: brew install create-dmg
@@ -607,6 +614,11 @@ jobs:
           </plist>
           EOF
 
+          version="${GITHUB_REF_NAME#v}"
+          if [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            plutil -insert CFBundleVersion -string "$version" bundle/music-dl-desktop-rust.app/Contents/Info.plist
+            plutil -replace CFBundleShortVersionString -string "$version" bundle/music-dl-desktop-rust.app/Contents/Info.plist
+          fi
           plutil -lint bundle/music-dl-desktop-rust.app/Contents/Info.plist
           codesign --force --deep --sign - bundle/music-dl-desktop-rust.app
           codesign --verify --deep --strict bundle/music-dl-desktop-rust.app
@@ -625,20 +637,17 @@ jobs:
           codesign --verify --deep --strict bundle/music-dl-desktop-rust.app
 
       - name: Upload Artifacts
-        uses: Wandalen/wretry.action@v3.8.0
+        uses: actions/upload-artifact@v4
         with:
-          attempt_limit: 5
-          attempt_delay: 10000
-          action: softprops/action-gh-release@v2
-          with: |
-            files: |
-              music-dl-desktop-rust-macos-*.dmg
-              music-dl-desktop-rust-macos-*.pkg
+          name: desktop-${{ github.job }}-${{ matrix.arch_name }}
+          if-no-files-found: error
+          compression-level: 0
+          path: |
+            music-dl-desktop-rust-macos-*.dmg
+            music-dl-desktop-rust-macos-*.pkg
 
-  # 7. Linux desktop build
+  # 8. Linux desktop build
   build-linux-desktop:
-    needs:
-      - goreleaser
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -656,8 +665,19 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev imagemagick libfuse2 rpm
-          cargo install cargo-deb
-          cargo install cargo-generate-rpm
+
+      - name: Cache Linux packaging utilities
+        id: tools
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/cargo-deb
+            ~/.cargo/bin/cargo-generate-rpm
+          key: linux-packaging-${{ runner.arch }}-v1
+
+      - name: Install Linux packaging utilities
+        if: steps.tools.outputs.cache-hit != 'true'
+        run: cargo install --locked cargo-deb cargo-generate-rpm
 
       - name: Build Go Backend
         run: go build -ldflags "-s -w" -o music-dl ./cmd/music-dl
@@ -674,6 +694,11 @@ jobs:
       - name: Package Desktop (Deb, RPM, AppImage)
         run: |
           cd desktop
+          # Package managers must see a higher version on each release.
+          version="${GITHUB_REF_NAME#v}"
+          if [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            sed -i "0,/^version = .*/s//version = \"$version\"/" Cargo.toml
+          fi
           cargo deb --no-build --output ../music-dl-desktop-rust-linux-amd64.deb
 
           cargo generate-rpm
@@ -702,13 +727,39 @@ jobs:
           rm -rf squashfs-root
 
       - name: Upload Desktop Artifacts
-        uses: Wandalen/wretry.action@v3.8.0
+        uses: actions/upload-artifact@v4
         with:
-          attempt_limit: 5
-          attempt_delay: 10000
-          action: softprops/action-gh-release@v2
-          with: |
-            files: |
-              *.deb
-              *.rpm
-              music-dl-desktop-rust-linux-amd64.AppImage
+          name: desktop-${{ github.job }}
+          if-no-files-found: error
+          compression-level: 0
+          path: |
+            music-dl-desktop-rust-linux-amd64.deb
+            music-dl-desktop-rust-linux-amd64.rpm
+            music-dl-desktop-rust-linux-amd64.AppImage
+
+  publish-apps:
+    name: Verify and attach installers and applications
+    needs: [goreleaser, build-cli-macos-packages, build-desktop-go, build-windows-desktop, build-macos, build-linux-desktop]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: packages
+          pattern: '{cli-macos-packages-*,desktop-*}'
+          merge-multiple: true
+      - name: Check package set
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd packages
+          for file in go-music-dl_darwin_{arm64,amd64}.{pkg,dmg}; do test -s "$file"; done
+          test "$(find . -type f -name '*.AppImage' | wc -l)" -eq 2
+          count=$(find . -type f | wc -l)
+          echo "Assembled $count installer and application files"
+          [[ $count == 25 ]]
+      - name: Attach packages to the existing CLI release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: packages/*
+          fail_on_unmatched_files: true

@@ -22,7 +22,10 @@ const (
 	webDAVErrorBodyLimit = 4096
 )
 
-var webDAVHTTPClient = &http.Client{Timeout: webDAVUploadTimeout}
+var (
+	webDAVHTTPClient          = &http.Client{Timeout: webDAVUploadTimeout}
+	ErrWebDAVFilenameConflict = errors.New("webdav filename conflict")
+)
 
 // WebDAVConfigured reports whether WebDAV should be used for downloads.
 func WebDAVConfigured(settings WebSettings) bool {
@@ -41,13 +44,19 @@ func UploadSongToWebDAV(settings WebSettings, filename string, data []byte) erro
 	return uploadBytesToWebDAV(settings, filename, data)
 }
 
-// UploadLyricToWebDAV uploads a standardized .lrc sidecar alongside the audio.
+// UploadLyricToWebDAV formats provider lyrics for a new WebDAV download.
 func UploadLyricToWebDAV(settings WebSettings, filename string, lyric string) error {
-	content := StandardLRCForExport(lyric)
+	content := LRCForExport(lyric, settings.LyricSaveFormat)
 	if content == "" {
 		content = lyric
 	}
-	return uploadBytesToWebDAV(settings, filename, []byte(content))
+	return UploadSavedLyricToWebDAV(settings, filename, []byte(content))
+}
+
+// UploadSavedLyricToWebDAV retries a saved file without reformatting it if
+// the user changed the lyric setting after the original download.
+func UploadSavedLyricToWebDAV(settings WebSettings, filename string, data []byte) error {
+	return uploadBytesToWebDAV(settings, filename, data)
 }
 
 func uploadBytesToWebDAV(settings WebSettings, filename string, data []byte) error {
@@ -79,6 +88,10 @@ func uploadBytesToWebDAV(settings WebSettings, filename string, data []byte) err
 		return fmt.Errorf("build webdav request: %w", err)
 	}
 	req.SetBasicAuth(settings.WebDAVUsername, settings.WebDAVPassword)
+	if settings.WebDAVDirectOnly {
+		// The listing can be stale when two direct downloads finish together.
+		req.Header.Set("If-None-Match", "*")
+	}
 	if ext := strings.TrimPrefix(path.Ext(filename), "."); ext != "" {
 		if mime := AudioMimeByExt(ext); mime != "" {
 			req.Header.Set("Content-Type", mime)
@@ -91,6 +104,9 @@ func uploadBytesToWebDAV(settings WebSettings, filename string, data []byte) err
 	}
 	defer resp.Body.Close()
 
+	if settings.WebDAVDirectOnly && resp.StatusCode == http.StatusPreconditionFailed {
+		return fmt.Errorf("%w: %s", ErrWebDAVFilenameConflict, filename)
+	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, webDAVErrorBodyLimit))
 		message := strings.TrimSpace(string(body))
@@ -117,16 +133,33 @@ func DownloadSongToWebDAVOnly(song *model.Song, withCover, withLyrics bool, file
 	probeWarning := ""
 	probeExts := []string{"flac", "mp3", "m4a", "wav", "ogg", "wma", "aac"}
 	probeCandidates := make([]string, 0, len(probeExts))
+	usedFallback := false
 	for _, ext := range probeExts {
-		probe := BuildDownloadFilename(song, ext, filenameTemplate)
+		probe, fallback := buildDownloadFilenameWithFallback(song, ext, filenameTemplate)
 		if strings.TrimSpace(probe) != "" {
 			probeCandidates = append(probeCandidates, probe)
+			if fallback {
+				usedFallback = true
+			}
 		}
 	}
 	if len(probeCandidates) > 0 {
 		probeName, probeWarning = probeWebDAVExistingFile(settings, probeCandidates)
 	}
 	if probeName != "" {
+		// Either track may have used the fallback. An album-only template
+		// cannot identify a track, even when this particular album is nonempty.
+		tmpl := strings.TrimSpace(filenameTemplate)
+		if tmpl == "" {
+			tmpl = DefaultDownloadFilenameTemplate
+		}
+		hasTitle := strings.Contains(tmpl, "{name}") && strings.TrimSpace(song.Name) != ""
+		hasID := strings.Contains(tmpl, "{id}") && strings.TrimSpace(song.ID) != ""
+		if usedFallback || (!hasTitle && !hasID) {
+			conflictErr := fmt.Errorf("%w: cannot identify the track at %s, use {name} or {id} in the filename template", ErrWebDAVFilenameConflict, probeName)
+			_ = SaveDownloadRecordWithoutDedup(song.Name, song.Artist, song.Source, DownloadStatusFailed, conflictErr.Error())
+			return nil, conflictErr
+		}
 		// 只写展示用的下载历史，不写本地文件去重表（云端记录没有本地 RelPath，
 		// 写入会覆盖用户本地文件的真实路径，导致切回本地模式后被误判已下载）。
 		_ = SaveDownloadRecordWithoutDedup(song.Name, song.Artist, song.Source, DownloadStatusSkipped, "")
@@ -238,7 +271,7 @@ func probeWebDAVExistingFile(settings WebSettings, probeCandidates []string) (st
 			continue
 		}
 		anyListingOK = true
-		if files[path.Base(candidate)] {
+		if files[filepath.Base(candidate)] {
 			return candidate, ""
 		}
 	}
@@ -310,7 +343,7 @@ func parseWebDAVPropfindFiles(body []byte) (map[string]bool, error) {
 		Collection []struct{} `xml:"collection"`
 	}
 	type davResponse struct {
-		Href       string       `xml:"href"`
+		Href string `xml:"href"`
 		// 单个 response 可含多个 propstat（如 200 带 collection、404 为空），
 		// 直接映射单值会被后者覆盖导致目录被当文件；聚合所有 propstat 判断。
 		ResourceTypes []resourceType `xml:"propstat>prop>resourcetype"`

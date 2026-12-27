@@ -1,6 +1,18 @@
 // templates/app.js
 
 const API_ROOT = window.API_ROOT;
+// WebKit can suspend an AudioContext in the background even while the
+// underlying audio element advances. Keep iOS playback on the media element.
+const useIOSMediaPlayback =
+  /iPhone|iPad|iPod/.test(navigator.userAgent) ||
+  (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+if (useIOSMediaPlayback) {
+  try {
+    if (navigator.audioSession) navigator.audioSession.type = "playback";
+  } catch (error) {
+    console.warn("Unable to select the playback audio session", error);
+  }
+}
 const WEB_SETTINGS_KEY = "musicdl:web_settings";
 const INSPECT_REQUEST_DELAY_MS = 20;
 const INSPECT_MAX_CONCURRENCY = 50;
@@ -58,21 +70,15 @@ const AUDIO_QUALITY_SOURCES = Object.freeze([
   "fivesing",
   "jamendo",
 ]);
-const AUDIO_QUALITY_SOURCE_LABELS = Object.freeze({
-  qq: "QQ 音乐",
-  netease: "网易云音乐",
-  kugou: "酷狗音乐",
-  kuwo: "酷我音乐",
-  migu: "咪咕音乐",
-  soda: "汽水音乐",
-  qianqian: "千千音乐",
-  apple: "Apple Music",
-  spotify: "Spotify",
-  fivesing: "5sing",
-  jamendo: "Jamendo",
-  joox: "JOOX",
-  bilibili: "Bilibili",
-});
+const SOURCE_LABELS = Object.freeze(window.MUSIC_SOURCE_LABELS || {});
+
+function sourceDisplayName(source) {
+  const id = String(source || "").trim();
+  return Object.prototype.hasOwnProperty.call(SOURCE_LABELS, id)
+    ? SOURCE_LABELS[id]
+    : id;
+}
+
 const OPEN_CONFIG_QUERY = "open_config";
 const SCHEDULED_PLAYBACK_STORAGE_KEY = "musicdl:scheduledStop";
 const SCHEDULED_PLAYBACK_LEGACY_STORAGE_KEY = "musicdl:scheduledPlayback";
@@ -111,10 +117,15 @@ function isLocalMusicSourceValue(source) {
 
 let webSettings = {
   embedDownload: true,
+  requireAuth: false,
+  aiTokenRequired: false,
   downloadLyricsToLocal: false,
+  generateAlbumM3U8: true,
+  lyricSaveFormat: "line",
   webdavDirectOnly: false,
   downloadDir: "data/downloads",
   downloadFilenameTemplate: "{name} - {artist}",
+  downloadArtistSeparator: "",
   downloadTipDuration: DEFAULT_DOWNLOAD_TIP_DURATION,
   defaultAudioQuality: DEFAULT_AUDIO_QUALITY,
   audioQualityDefaults: {},
@@ -171,10 +182,15 @@ let lanControlRuntime = null;
 function normalizeWebSettings(raw) {
   const next = {
     embedDownload: true,
+    requireAuth: false,
+    aiTokenRequired: false,
     downloadLyricsToLocal: false,
+    generateAlbumM3U8: true,
+    lyricSaveFormat: "line",
     webdavDirectOnly: false,
     downloadDir: "data/downloads",
     downloadFilenameTemplate: "{name} - {artist}",
+    downloadArtistSeparator: "",
     downloadTipDuration: DEFAULT_DOWNLOAD_TIP_DURATION,
     defaultAudioQuality: DEFAULT_AUDIO_QUALITY,
     audioQualityDefaults: {},
@@ -229,6 +245,10 @@ function normalizeWebSettings(raw) {
   if (typeof raw.embedDownload === "boolean") {
     next.embedDownload = raw.embedDownload;
   }
+  if (raw.lyricSaveFormat === "word") next.lyricSaveFormat = "word";
+  if (typeof raw.generateAlbumM3U8 === "boolean") {
+    next.generateAlbumM3U8 = raw.generateAlbumM3U8;
+  }
   if (typeof raw.downloadLyricsToLocal === "boolean") {
     next.downloadLyricsToLocal = raw.downloadLyricsToLocal;
   }
@@ -240,6 +260,9 @@ function normalizeWebSettings(raw) {
     raw.downloadFilenameTemplate.trim() !== ""
   ) {
     next.downloadFilenameTemplate = raw.downloadFilenameTemplate.trim();
+  }
+  if (typeof raw.downloadArtistSeparator === "string") {
+    next.downloadArtistSeparator = raw.downloadArtistSeparator;
   }
   if (
     Number.isInteger(raw.downloadTipDuration) &&
@@ -258,6 +281,12 @@ function normalizeWebSettings(raw) {
     next.audioQualityDefaults = normalizeAudioQualityDefaults(
       raw.audioQualityDefaults,
     );
+  }
+  if (typeof raw.requireAuth === "boolean") {
+    next.requireAuth = raw.requireAuth;
+  }
+  if (typeof raw.aiTokenRequired === "boolean") {
+    next.aiTokenRequired = raw.aiTokenRequired;
   }
   if (typeof raw.webdavEnabled === "boolean") {
     next.webdavEnabled = raw.webdavEnabled;
@@ -612,7 +641,7 @@ function orderedAudioQualitySources() {
   });
 }
 
-function populateAudioQualityDefaults(preferred) {
+function populateAudioQualityDefaults(preferred, loading = false) {
   const container = document.getElementById("setting-audio-quality-sources");
   const preferredDefaults = normalizeAudioQualityDefaults(preferred);
   const currentDefaults = normalizeAudioQualityDefaults(
@@ -649,7 +678,7 @@ function populateAudioQualityDefaults(preferred) {
     row.className = "audio-quality-source-row";
     const label = document.createElement("strong");
     label.className = "audio-quality-source-label";
-    label.textContent = AUDIO_QUALITY_SOURCE_LABELS[source] || source;
+    label.textContent = sourceDisplayName(source);
     row.appendChild(label);
 
     const group = document.createElement("div");
@@ -658,7 +687,7 @@ function populateAudioQualityDefaults(preferred) {
     group.setAttribute("role", "radiogroup");
     group.setAttribute(
       "aria-label",
-      `${AUDIO_QUALITY_SOURCE_LABELS[source] || source}默认音质`,
+      `${sourceDisplayName(source)}默认音质`,
     );
     group.setAttribute(
       "aria-describedby",
@@ -685,7 +714,7 @@ function populateAudioQualityDefaults(preferred) {
       const choice = document.createElement("label");
       choice.className = "audio-quality-choice";
       choice.classList.toggle("is-disabled", !available);
-      choice.title = available
+      choice.title = available || loading
         ? audioQualityOptionText(option)
         : `${audioQualityOptionText(option)}（当前 Cookie 不可用）`;
 
@@ -704,19 +733,24 @@ function populateAudioQualityDefaults(preferred) {
       group.appendChild(choice);
     }
     row.appendChild(group);
-    if (!availableOptions.length) {
+    const qqWarning = source === "qq" && audioQualityWarnings.qq;
+    if (!loading && (qqWarning || !availableOptions.length)) {
       const empty = document.createElement("span");
       empty.className = "audio-quality-source-empty";
-      empty.textContent = "当前 Cookie 无可播放音质";
+      empty.textContent = qqWarning || (source === "qq"
+        ? "暂未检测到可用音质，重新登录或重启服务后可重试"
+        : "当前 Cookie 无可播放音质");
       row.appendChild(empty);
     }
     container.appendChild(row);
   }
   const hint = document.getElementById("setting-default-audio-quality-hint");
   if (hint) {
-    const warnings = Object.entries(audioQualityWarnings).map(
+    const warnings = Object.entries(audioQualityWarnings).filter(
+      ([source]) => source !== "qq",
+    ).map(
       ([source, warning]) =>
-        `${AUDIO_QUALITY_SOURCE_LABELS[source] || source}：${warning}`,
+        `${sourceDisplayName(source)}：${warning}`,
     );
     hint.textContent = warnings.length
       ? `部分平台暂时无法刷新：${warnings.join("；")}`
@@ -895,13 +929,17 @@ function floatingLyricsEnabled() {
   return !webSettings.disableFloatingLyrics;
 }
 
+function playbackLyricsEnabled() {
+  return floatingLyricsEnabled() || !!window.musicDlDesktopLyrics?.enabled;
+}
+
 function syncFloatingLyricsSetting() {
   document.body.classList.toggle(
     "floating-lyrics-disabled",
     !floatingLyricsEnabled(),
   );
   if (!window.KaraokeLyrics) return;
-  if (!floatingLyricsEnabled()) {
+  if (!playbackLyricsEnabled()) {
     window.KaraokeLyrics.hide();
     return;
   }
@@ -921,13 +959,13 @@ function syncFloatingLyricsSetting() {
       audio.raw_lrc = lyricURLs.auto;
     });
   }
-  if (window.ap?.audio && !window.ap.audio.paused) {
+  if (window.ap?.audio && (!window.ap.audio.paused || window.musicDlDesktopLyrics?.enabled)) {
     window.KaraokeLyrics.load(getCurrentAPlayerAudio());
   }
 }
 
 function lyricURLsForPlayback(song) {
-  if (!floatingLyricsEnabled()) {
+  if (!playbackLyricsEnabled()) {
     return { line: "", auto: "", download: lyricURLsForSong(song).download };
   }
   return lyricURLsForSong(song);
@@ -1118,45 +1156,31 @@ function applyThemeAppearance(appearance = webSettings) {
   const rgb = [1, 3, 5].map((offset) =>
     Number.parseInt(accent.slice(offset, offset + 2), 16),
   );
-  const strongRGB = rgb.map((channel) => Math.round(channel * 0.82));
-  const deepRGB = rgb.map((channel) => Math.round(channel * 0.7));
-  const lightRGB = rgb.map((channel) => Math.round(channel + (255 - channel) * 0.24));
+  // WebView 110 accepts color-mix() in a custom property but drops the
+  // entire gradient when a button or the title actually uses that property.
+  const mix = (weight, target = 0) =>
+    rgb.map((channel) => Math.round(channel * weight + target * (1 - weight))).join(", ");
+  const strongRGB = mix(0.82);
+  const deepRGB = mix(0.7);
+  const lightRGB = mix(0.76, 255);
 
   root.dataset.theme = theme;
   root.dataset.themeMode = themeMode;
   root.style.colorScheme = theme;
   root.style.setProperty("--primary-color", accent);
   root.style.setProperty("--primary-rgb", rgb.join(", "));
-  root.style.setProperty("--primary-strong-rgb", strongRGB.join(", "));
-  root.style.setProperty("--primary-deep-rgb", deepRGB.join(", "));
-  root.style.setProperty("--primary-light-rgb", lightRGB.join(", "));
-  root.style.setProperty(
-    "--primary-strong",
-    `color-mix(in srgb, ${accent} 82%, #000)`,
-  );
-  root.style.setProperty(
-    "--primary-deep",
-    `color-mix(in srgb, ${accent} 70%, #000)`,
-  );
-  root.style.setProperty(
-    "--primary-light",
-    `color-mix(in srgb, ${accent} 76%, #fff)`,
-  );
-  root.style.setProperty(
-    "--primary-soft",
-    `color-mix(in srgb, ${accent} 18%, #fff)`,
-  );
-  root.style.setProperty(
-    "--primary-faint",
-    `color-mix(in srgb, ${accent} 8%, #fff)`,
-  );
-  root.style.setProperty(
-    "--primary-border",
-    `color-mix(in srgb, ${accent} 34%, #fff)`,
-  );
+  root.style.setProperty("--primary-strong-rgb", strongRGB);
+  root.style.setProperty("--primary-deep-rgb", deepRGB);
+  root.style.setProperty("--primary-light-rgb", lightRGB);
+  root.style.setProperty("--primary-strong", `rgb(${strongRGB})`);
+  root.style.setProperty("--primary-deep", `rgb(${deepRGB})`);
+  root.style.setProperty("--primary-light", `rgb(${lightRGB})`);
+  root.style.setProperty("--primary-soft", `rgb(${mix(0.18, 255)})`);
+  root.style.setProperty("--primary-faint", `rgb(${mix(0.08, 255)})`);
+  root.style.setProperty("--primary-border", `rgb(${mix(0.34, 255)})`);
   root.style.setProperty(
     "--primary-gradient",
-    `linear-gradient(135deg, color-mix(in srgb, ${accent} 72%, #fff) 0%, color-mix(in srgb, ${accent} 88%, #000) 100%)`,
+    `linear-gradient(135deg, rgb(${mix(0.72, 255)}) 0%, rgb(${mix(0.88)}) 100%)`,
   );
   root.style.setProperty("--lyric-highlight-color", lyricHighlight);
 
@@ -1486,14 +1510,42 @@ function readAudioQualityDefaultsFromForm() {
   return defaults;
 }
 
-function applyWebSettings(settings) {
+function updateArtistSeparatorPreview(input) {
+  const separator = input.value;
+  const invalid = /[\\/:*?"<>|\x00-\x1f\x7f-\x9f]/.test(separator) ||
+    Array.from(separator).length > 16;
+  input.setCustomValidity(invalid ? "最多 16 个字符，不能使用文件名禁用字符或控制字符。" : "");
+  const preview = document.getElementById("artist-separator-preview");
+  if (preview) {
+    preview.value = invalid ? input.validationMessage :
+      separator ? ["周华健", "成龙", "李宗盛"].join(separator) : preview.defaultValue;
+  }
+}
+
+function applyWebSettings(settings, { keepQualityForm = false } = {}) {
   const wasAutoSwitchInvalidSourcesEnabled =
     isAutoSwitchInvalidSourcesEnabled();
-  applyAudioQualityRuntimeOptions(settings);
   webSettings = normalizeWebSettings(settings);
   appearancePreviewSettings = null;
   persistWebSettingsCache();
 
+  const requireAuthToggle = document.getElementById("setting-require-auth");
+  if (requireAuthToggle) {
+    requireAuthToggle.checked = webSettings.requireAuth;
+    if (!requireAuthToggle.dataset.bound) {
+      requireAuthToggle.dataset.bound = "1";
+      requireAuthToggle.addEventListener("change", onRequireAuthToggle);
+    }
+  }
+  const aiTokenToggle = document.getElementById("setting-ai-token-required");
+  if (aiTokenToggle) {
+    aiTokenToggle.checked = webSettings.aiTokenRequired;
+    if (!aiTokenToggle.dataset.bound) {
+      aiTokenToggle.dataset.bound = "1";
+      aiTokenToggle.addEventListener("change", onAITokenRequiredToggle);
+    }
+  }
+  syncAITokenSection();
   const embedToggle = document.getElementById("setting-embed-download");
   if (embedToggle) {
     embedToggle.checked = webSettings.embedDownload;
@@ -1504,15 +1556,32 @@ function applyWebSettings(settings) {
   if (webdavDirectOnlyToggle) {
     webdavDirectOnlyToggle.checked = webSettings.webdavDirectOnly;
   }
+  const lyricFormat = document.getElementById("setting-lyric-save-format");
+  if (lyricFormat) lyricFormat.value = webSettings.lyricSaveFormat;
+  const albumM3U8Toggle = document.getElementById("setting-generate-album-m3u8");
+  if (albumM3U8Toggle) albumM3U8Toggle.checked = webSettings.generateAlbumM3U8;
   const downloadLyricsToggle = document.getElementById(
     "setting-download-lyrics-to-local",
   );
   if (downloadLyricsToggle) {
     downloadLyricsToggle.checked = webSettings.downloadLyricsToLocal;
   }
-  webSettings.audioQualityDefaults = populateAudioQualityDefaults(
-    webSettings.audioQualityDefaults,
-  );
+  if (!keepQualityForm) {
+    // A fresh local read may belong to a different account than the last modal.
+    const loadingQuality = !settings?.audioQualityOptions;
+    if (loadingQuality) audioQualityOptions = {};
+    applyAudioQualityRuntimeOptions(settings);
+    const selectedDefaults = populateAudioQualityDefaults(
+      webSettings.audioQualityDefaults,
+      loadingQuality,
+    );
+    if (loadingQuality) {
+      const hint = document.getElementById("setting-default-audio-quality-hint");
+      if (hint) hint.textContent = "正在后台查询可用音质，其他设置可正常使用。";
+    } else {
+      webSettings.audioQualityDefaults = selectedDefaults;
+    }
+  }
 
   const webdavEnabledToggle = document.getElementById(
     "setting-webdav-enabled",
@@ -1569,6 +1638,30 @@ function applyWebSettings(settings) {
   const dirInput = document.getElementById("setting-download-dir");
   if (dirInput) {
     dirInput.value = webSettings.downloadDir;
+    if (settings?.appDownloadDir && !settings.iosFiles) {
+      const dir = settings.appDownloadDir;
+      const preset = document.getElementById("setting-download-dir-preset");
+      if (preset && !preset.querySelector("[data-app-default]")) {
+        const option = new Option("系统默认：" + dir, dir);
+        option.dataset.appDefault = "1";
+        preset.options[0] = option;
+        DOWNLOAD_DIR_PRESETS.add(dir);
+      }
+      dirInput.placeholder = dir;
+      const hint = document.getElementById("setting-download-dir-hint");
+      if (hint) hint.textContent = "默认目录为 " + dir + "。也可以填写其他有写入权限的音乐目录。";
+    }
+    if (settings?.iosFiles) {
+      dirInput.placeholder = "Downloads";
+      const control = dirInput.closest(".download-dir-control");
+      if (control) {
+        control.style.gridTemplateColumns = "minmax(0, 1fr)";
+        control.querySelector("select")?.remove();
+        control.querySelector('[onclick="pickDownloadFolder()"]')?.remove();
+      }
+      const hint = document.getElementById("setting-download-dir-hint");
+      if (hint) hint.textContent = "在「文件」App → 浏览 → 我的 iPhone/iPad → MusicDL 中查看。填写相对目录，例如 Downloads 或 Downloads/音乐。";
+    }
   }
   bindDownloadDirPresetEvents();
   syncDownloadDirPresetFromInput();
@@ -1578,6 +1671,18 @@ function applyWebSettings(settings) {
   );
   if (filenameTemplateInput) {
     filenameTemplateInput.value = webSettings.downloadFilenameTemplate;
+  }
+  const separatorInput = document.getElementById("setting-download-artist-separator");
+  if (separatorInput) {
+    separatorInput.value = webSettings.downloadArtistSeparator;
+    separatorInput.oninput = () => updateArtistSeparatorPreview(separatorInput);
+    for (const preset of separatorInput.parentElement.querySelectorAll("[data-separator]")) {
+      preset.onclick = () => {
+        separatorInput.value = preset.dataset.separator;
+        updateArtistSeparatorPreview(separatorInput);
+      };
+    }
+    updateArtistSeparatorPreview(separatorInput);
   }
 
   const downloadTipDurationInput = document.getElementById(
@@ -1606,7 +1711,18 @@ function applyWebSettings(settings) {
     "setting-normalize-playback-volume",
   );
   if (normalizeVolumeToggle) {
-    normalizeVolumeToggle.checked = !!webSettings.normalizePlaybackVolume;
+    normalizeVolumeToggle.checked =
+      !useIOSMediaPlayback && !!webSettings.normalizePlaybackVolume;
+    if (useIOSMediaPlayback) {
+      normalizeVolumeToggle.disabled = true;
+      const hint = normalizeVolumeToggle
+        .closest(".setting-item")
+        ?.querySelector(".setting-hint");
+      if (hint) {
+        hint.textContent =
+          "为保持锁屏和后台播放，iOS 使用原生音频输出，不支持响度均衡和实时频谱。";
+      }
+    }
   }
   bindLyricFontSettingEvents();
   syncLyricAppearanceControls();
@@ -1777,6 +1893,31 @@ function renderLanControlBanner() {
   document.body.prepend(banner);
 }
 
+function syncDesktopLyricsPreview() {
+  const section = document.getElementById("desktop-lyrics-appearance");
+  if (!section) return;
+  const preview = section.querySelector(".desktop-lyrics-preview");
+  const update = () => {
+    for (const input of section.querySelectorAll("[data-lyrics-style]")) {
+      const name = input.dataset.lyricsStyle;
+      const unit = input.type === "color" ? "" : name === "outline" ? "px" : "%";
+      input.closest("label").querySelector("output").textContent = input.value + unit;
+      const value = name === "outline" ? input.valueAsNumber * 2 : input.value;
+      preview.style.setProperty("--" + name, value + unit);
+    }
+    const family = document.getElementById("setting-lyric-font-family").value;
+    const size = document.getElementById("setting-lyric-font-size").value;
+    preview.style.fontFamily = lyricFontCSSValue(family);
+    preview.style.fontSize = normalizeLyricFontSize(size) + "px";
+  };
+  update();
+  if (section.dataset.bound) return;
+  section.dataset.bound = "1";
+  section.addEventListener("input", update);
+  document.getElementById("setting-lyric-font-family").addEventListener("change", update);
+  document.getElementById("setting-lyric-font-size").addEventListener("input", update);
+}
+
 function syncDesktopAndLanSettingsUI() {
   const section = document.getElementById("desktop-lan-settings-section");
   const winGroup = document.getElementById("windows-desktop-settings-group");
@@ -1786,6 +1927,18 @@ function syncDesktopAndLanSettingsUI() {
   const lanToggle = document.getElementById("setting-lan-control-enabled");
   const urlsBox = document.getElementById("setting-lan-control-urls");
 
+  const desktopLyrics = window.musicDlDesktopLyrics;
+  if (desktopLyrics) {
+    document.getElementById("desktop-lyrics-settings")?.removeAttribute("hidden");
+    const toggle = document.getElementById("setting-desktop-lyrics");
+    if (toggle) toggle.checked = desktopLyrics.enabled;
+    desktopLyrics.style({
+      family: lyricFontCSSValue(webSettings.lyricFontFamily),
+      size: normalizeLyricFontSize(webSettings.lyricFontSize),
+      color: webSettings.lyricHighlightColor,
+    });
+    syncDesktopLyricsPreview();
+  }
   if (closeToTrayToggle) closeToTrayToggle.checked = !!webSettings.closeToTray;
   if (autoStartToggle) autoStartToggle.checked = !!webSettings.autoStart;
   if (startMinimizedToggle) startMinimizedToggle.checked = !!webSettings.startMinimized;
@@ -1863,11 +2016,46 @@ function syncDesktopAndLanSettingsUI() {
   renderLanControlBanner();
 }
 
-async function fetchWebSettings() {
+// Only retry reads while iOS restores the in-process loopback server.
+async function fetchConfigRead(path, signal) {
+  const localIOS = useIOSMediaPlayback && isLoopbackPageHost();
+  const url = API_ROOT + path + (path === "/settings" ? "?local=1" : "");
+  const delays = localIOS ? [150, 350, 700, 1200] : [];
+  for (let i = 0; ; i++) {
+    try {
+      return await fetch(url, { signal, headers: { Accept: "application/json" } });
+    } catch (error) {
+      if (signal?.aborted || error.name === "AbortError" || i >= delays.length) throw error;
+      await new Promise((resolve) => setTimeout(resolve, delays[i]));
+      if (signal?.aborted) throw error;
+    }
+  }
+}
+
+async function refreshConfigQuality(sequence) {
   try {
     const response = await fetch(API_ROOT + "/settings");
+    if (!response.ok) throw new Error("音质查询失败");
+    const payload = await response.json();
+    if (sequence !== systemConfigLoadSequence) return;
+    // Do not overwrite fields edited while the providers were responding.
+    const selected = readAudioQualityDefaultsFromForm();
+    applyAudioQualityRuntimeOptions(payload);
+    populateAudioQualityDefaults({...webSettings.audioQualityDefaults, ...selected});
+  } catch (_) {
+    if (sequence !== systemConfigLoadSequence) return;
+    const hint = document.getElementById("setting-default-audio-quality-hint");
+    if (hint) hint.textContent = "暂时无法查询可用音质，已保留原设置。";
+  }
+}
+
+async function fetchWebSettings() {
+  const sequence = systemConfigLoadSequence;
+  try {
+    const response = await fetchConfigRead("/settings");
     if (!response.ok) return;
     const data = await response.json();
+    if (sequence !== systemConfigLoadSequence) return;
     applyWebSettings(data);
   } catch (_) {}
 }
@@ -1903,8 +2091,10 @@ function setAuthFloatLoggedIn(loggedIn) {
   const form = document.getElementById("auth-float-form");
   const icon = document.getElementById("auth-float-icon");
   if (!form || !icon) return;
+  if (window.MUSIC_AUTH_DISABLED) loggedIn = false;
   form.dataset.loggedIn = loggedIn ? "1" : "0";
-  form.title = loggedIn ? "退出登录" : "登录";
+  form.title = window.MUSIC_AUTH_DISABLED ? "平台登录" : loggedIn ? "退出登录" : "登录";
+  form.querySelector("button")?.setAttribute("aria-label", form.title);
   form.classList.toggle("auth-login", !loggedIn);
   form.classList.toggle("auth-logout", loggedIn);
   icon.className = loggedIn
@@ -1914,8 +2104,7 @@ function setAuthFloatLoggedIn(loggedIn) {
 
 async function refreshAuthFloat() {
   try {
-    // 桌面模式（127.0.0.1:37777）无认证概念，直接显示未登录
-    if (window.location.port === "37777" && window.location.hostname === "127.0.0.1") {
+    if (window.MUSIC_AUTH_DISABLED) {
       setAuthFloatLoggedIn(false);
       return;
     }
@@ -1936,7 +2125,12 @@ function bindAuthFloat() {
   form.addEventListener("submit", function (event) {
     if (form.dataset.loggedIn === "1") return;
     event.preventDefault();
-    openSystemConfig("cookies");
+    if (window.MUSIC_AUTH_DISABLED) {
+      openSystemConfig("cookies");
+      return;
+    }
+    const { pathname, search, hash } = window.location;
+    window.location.href = API_ROOT + "/login?next=" + encodeURIComponent(pathname + search + hash);
   });
 }
 
@@ -2062,7 +2256,7 @@ function lyricURLsForSong(song) {
   return {
     line: buildLyricRequestURL(song, "lyric", "line"),
     auto: buildLyricRequestURL(song, "lyric", "auto"),
-    download: buildLyricRequestURL(song, "download_lrc", "auto"),
+    download: buildLyricRequestURL(song, "download_lrc", "export"),
   };
 }
 
@@ -2351,7 +2545,7 @@ async function handleDownloadClick(link) {
   link.style.pointerEvents = "none";
   link.style.opacity = "0.6";
   try {
-    const result = await enqueueDownloadURLs([link.href]);
+    const result = await enqueueDownloadURLs([link.href], [link.closest(".song-card")?.dataset.duration]);
     showToast("下载队列", result.added ? "已加入等待队列，可在右侧“下载管理”查看。" : "此歌曲已在等待或下载中。", "success", downloadNoticeDuration());
     return true;
   } catch (error) {
@@ -2860,7 +3054,32 @@ function formatSizeBytes(bytes) {
   return (bytes / 1048576).toFixed(1) + "MB";
 }
 
+// Recommendation cards can still carry the provider's old count on back navigation.
+// Keep only counts from successful details in this page session.
+const loadedTrackCounts = new Map();
+
+function syncPlaylistCardCounts(root) {
+  for (const button of root.querySelectorAll("[data-external-id][data-track-count]")) {
+    const { source, contentType, externalId, trackCount } = button.dataset;
+    if (!source || !externalId) continue;
+    const key = JSON.stringify([source, contentType, externalId]);
+    const card = button.closest(".playlist-card");
+    if (!card) {
+      if (button.hasAttribute("data-loaded-count") && Number(trackCount) > 0) {
+        loadedTrackCounts.set(key, trackCount);
+      }
+      continue;
+    }
+    const count = loadedTrackCounts.get(key);
+    if (!count) continue;
+    button.dataset.trackCount = count;
+    const label = card.querySelector(".playlist-count");
+    if (label) label.textContent = "共 " + count + " 首";
+  }
+}
+
 function initializePageContent(root = document) {
+  syncPlaylistCardCounts(root);
   resetAutoSwitchInvalidState();
   bindSourceSelectorButtons(root);
   initSourceSelectorCollapse(root);
@@ -3285,6 +3504,15 @@ async function navigateTo(url, options = {}) {
     if (error && error.name === "AbortError") {
       return false;
     }
+    // WebView 可能不把 console 输出到 logcat，SPA 回退时把错误经桥接回传，
+    // 便于在壳层日志里定位是哪一步在安卓端失败。
+    try {
+      if (globalThis.callback && typeof globalThis.callback.musicDlAppState === "function") {
+        globalThis.callback.musicDlAppState(
+          "spa_error:" + (error && error.message ? error.message : String(error))
+        );
+      }
+    } catch (_) {}
     window.location.href = targetURL.toString();
     return false;
   } finally {
@@ -4048,6 +4276,7 @@ document.addEventListener("DOMContentLoaded", function () {
   bindAuthFloat();
   refreshAuthFloat();
   fetchWebSettings().finally(() => maybeAutoCheckUpdate());
+  setInterval(maybeAutoCheckUpdate, UPDATE_CHECK_INTERVAL);
   bindPageNavigationEvents();
   initializePageContent(document);
   syncTVFocusableElements(document);
@@ -4690,6 +4919,8 @@ function renderLocalMusicPageCardBase(track, options = {}) {
                     <div class="action-more-menu" role="menu" hidden>
                         ${lyricButton || '<span class="btn-circle btn-dl btn-lyric is-disabled" title="暂无歌词" aria-disabled="true"><i class="fa-solid fa-file-lines"></i></span>'}
                         ${coverButton || '<span class="btn-circle btn-dl btn-cover is-disabled" title="暂无封面" aria-disabled="true"><i class="fa-regular fa-image"></i></span>'}
+                        <button type="button" class="btn-circle btn-dl" title="导入 LRC" aria-label="导入 LRC" onclick="importTrackLyrics(this)"><i class="fa-solid fa-file-import"></i></button>
+                        <button type="button" class="btn-circle btn-dl" title="刮削歌曲信息" aria-label="刮削歌曲信息" onclick="openTrackScraper(this)"><i class="fa-solid fa-wand-magic-sparkles"></i></button>
                         <button type="button" class="btn-circle btn-delete-local" title="删除本地音乐" onclick="deleteLocalMusicFromButton(this)">
                             <i class="fa-solid fa-trash"></i>
                         </button>
@@ -5540,14 +5771,7 @@ function queueInspectSong(card, delay = 0) {
   inspectPendingTimers.add(timer);
 }
 
-const QR_LOGIN_SOURCE_LABELS = {
-  netease: "网易云音乐",
-  qq: "QQ音乐",
-  qq_wx: "QQ音乐微信",
-  kugou: "酷狗音乐",
-  bilibili: "Bilibili",
-  soda: "汽水音乐",
-};
+const QR_LOGIN_SOURCES = new Set(["netease", "qq", "qq_wx", "kugou", "bilibili", "soda"]);
 const QR_LOGIN_COOKIE_SOURCES = {
   qq_wx: "qq",
 };
@@ -5573,7 +5797,7 @@ let qrLoginState = {
 };
 
 function qrLoginSourceLabel(source) {
-  return QR_LOGIN_SOURCE_LABELS[source] || source;
+  return source === "qq_wx" ? sourceDisplayName("qq") + "微信" : sourceDisplayName(source);
 }
 
 function qrLoginCookieSource(source) {
@@ -5670,10 +5894,10 @@ function restartQRLogin() {
 
 function startQRLogin(source) {
   source = String(source || "").trim();
-  if (!QR_LOGIN_SOURCE_LABELS[source]) {
+  if (!QR_LOGIN_SOURCES.has(source)) {
     showToast(
       "扫码登录不可用",
-      `${source || "当前平台"}暂不支持扫码登录`,
+      `${sourceDisplayName(source) || "当前平台"}暂不支持扫码登录`,
       "warning",
     );
     return;
@@ -5775,10 +5999,19 @@ function cookieFromQRLoginResult(result) {
 function handleQRLoginSuccess(result) {
   clearQRLoginPoll();
   const cookie = cookieFromQRLoginResult(result);
+  const source = qrLoginCookieSource(qrLoginState.source);
+  if (source === "qq" && !cookie) {
+    setQRLoginStatus("未收到 QQ 音乐登录凭据，请重新扫码", "error");
+    return;
+  }
   const input = document.getElementById(
-    `cookie-${qrLoginCookieSource(qrLoginState.source)}`,
+    `cookie-${source}`,
   );
   if (input && cookie) input.value = cookie;
+  if (source === "qq") {
+    // Ignore any pending settings response that used the previous login.
+    void refreshConfigQuality(++systemConfigLoadSequence);
+  }
   setQRLoginStatus("登录成功，Cookie 已保存", "success");
   showToast(
     "扫码登录成功",
@@ -6266,6 +6499,11 @@ function drawQRCodeToCanvas(text, canvas) {
   }
 }
 
+const UPDATE_CHECK_INTERVAL = 6 * 60 * 60 * 1000;
+let installingUpdate = false;
+let updateInstalled = false;
+let notifiedVersion = "";
+
 async function checkAppUpdate(options = {}) {
   const status = document.getElementById("updateCheckStatus");
   const repoURL =
@@ -6292,13 +6530,15 @@ async function checkAppUpdate(options = {}) {
     if (!response.ok || !payload || payload.error) {
       throw new Error((payload && payload.error) || "检查更新失败");
     }
+    if (installingUpdate || updateInstalled) return payload;
     if (status) {
       status.textContent = payload.update_available
         ? `发现新版本 v${payload.latest_version}`
         : `已是最新版本 v${payload.current_version}`;
       status.className = `setting-inline-status ${payload.update_available ? "success" : ""}`;
     }
-    if (payload.update_available || options.showNoUpdate) {
+    if (options.showNoUpdate || (payload.update_available && payload.latest_version !== notifiedVersion)) {
+      notifiedVersion = payload.latest_version;
       openUpdateModal(payload);
     }
     return payload;
@@ -6315,12 +6555,12 @@ async function checkAppUpdate(options = {}) {
 }
 
 function maybeAutoCheckUpdate() {
-  if (!webSettings.autoCheckUpdate) return;
+  if (!webSettings.autoCheckUpdate || installingUpdate || updateInstalled) return;
   const key = "musicdl:update_checked_at";
   const now = Date.now();
   try {
     const last = Number(localStorage.getItem(key) || "0");
-    if (Number.isFinite(last) && now - last < 6 * 60 * 60 * 1000) {
+    if (Number.isFinite(last) && now - last < UPDATE_CHECK_INTERVAL) {
       return;
     }
     localStorage.setItem(key, String(now));
@@ -6332,6 +6572,13 @@ function openUpdateModal(updateInfo = null) {
   const modal = document.getElementById("appUpdateModal");
   if (!modal) return;
 
+  const details = document.getElementById("release-details");
+  if (details) {
+    const notes = String(updateInfo?.body || "").trim();
+    details.hidden = !notes;
+    details.open = false;
+    details.querySelector("div").textContent = notes;
+  }
   if (updateInfo) {
     modal.dataset.rawDownloadUrl =
       updateInfo.download_url || updateInfo.release_url || "";
@@ -6341,26 +6588,144 @@ function openUpdateModal(updateInfo = null) {
       updateInfo.release_url ||
       "";
     modal.dataset.releaseUrl = updateInfo.release_url || "";
+    modal.dataset.version = updateInfo.latest_version || "";
+    const mode = updateInfo.install_mode || "";
+    modal.dataset.mode = mode;
+    updateInstalled = !!updateInfo.restart_required;
+    const external = ["ios", "compose", "cli"].includes(mode);
+    showInstallAction((updateInfo.can_install || external) && !updateInstalled);
+    const button = document.getElementById("appUpdateInstallBtn");
+    const copy = mode === "compose" || mode === "cli";
+    button.innerHTML = copy
+      ? '<i class="fa-solid fa-copy"></i> 复制更新命令'
+      : mode === "ios"
+        ? '<i class="fa-solid fa-download"></i> 下载 IPA'
+        : '<i class="fa-solid fa-download"></i> 下载并安装';
     const title = document.getElementById("appUpdateTitle");
     const summary = document.getElementById("appUpdateSummary");
     if (title) {
-      title.textContent = `关于 go-music-dl v${updateInfo.current_version || "-"}`;
+      title.textContent = updateInfo.update_available && mode
+        ? `发现新版本 v${updateInfo.latest_version}`
+        : "关于 go-music-dl";
     }
     if (summary) {
-      summary.textContent = `当前版本 v${updateInfo.current_version || "-"}，GitHub 最新版本 v${updateInfo.latest_version || "-"}`;
+      const size = updateInfo.install_size ? ` · 更新包 ${updateInfo.install_size}` : "";
+      summary.textContent = `当前版本 v${updateInfo.current_version || "-"}${size}`;
     }
+    if (mode) {
+      const hint = {
+        ios: "下载未签名的 IPA 后，请使用原签名工具重新签名安装。",
+        compose: "请在宿主机的 Compose 项目目录执行更新命令，服务会短暂中断。",
+        cli: "请在服务器上执行更新命令，然后重启 Web 服务。",
+        android: "下载后请在 Android 系统安装界面确认更新。",
+        package: "下载后请在系统安装器中确认更新。",
+      };
+      document.getElementById("updateCheckStatus").textContent =
+        hint[mode] || "安装后重新打开应用即可生效。";
+    }
+    if (updateInstalled) showUpdateInstalled();
   }
 
   modal.style.display = "flex";
 }
 
+function showInstallAction(available) {
+  document.getElementById("appUpdateInstallBtn").hidden = !available;
+  document.getElementById("appUpdateCloseBtn").hidden = !!available;
+  const release = document.getElementById("appUpdateOpenRepoBtn");
+  release.classList.toggle("btn-pill-primary", !available);
+  release.classList.toggle("btn-pill-dl", !!available);
+}
+
+function showUpdateInstalled() {
+  document.getElementById("appUpdateTitle").textContent = "更新已安装";
+  const status = document.getElementById("updateCheckStatus");
+  status.className = "setting-inline-status success";
+  status.textContent = document.getElementById("appUpdateModal").dataset.mode === "windows"
+    ? "请从托盘退出应用后重新打开，新版本即可生效。"
+    : "请退出应用后重新打开，新版本即可生效。";
+}
+
+async function installUpdateFromModal() {
+  const modal = document.getElementById("appUpdateModal");
+  const button = document.getElementById("appUpdateInstallBtn");
+  if (installingUpdate || updateInstalled || button.hidden) return;
+  const mode = modal.dataset.mode;
+  const status = document.getElementById("updateCheckStatus");
+  if (mode === "ios") {
+    return openClientExternalURL(modal.dataset.rawDownloadUrl);
+  }
+  if (mode === "compose" || mode === "cli") {
+    const command = mode === "compose"
+      ? "docker compose up -d --pull always --no-deps music-dl"
+      : "music-dl update";
+    try {
+      await copyTextToClipboard(command);
+      showToast("已复制更新命令", command, "success");
+    } catch (_) {
+      status.textContent = command;
+    }
+    return;
+  }
+  installingUpdate = true;
+  button.disabled = true;
+  button.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> 更新中';
+  status.className = "setting-inline-status";
+  status.textContent = "正在核实官方版本，请勿退出应用。";
+  const progressTimer = setInterval(async () => {
+    try {
+      const response = await fetch(`${API_ROOT}/app_update/progress`, { cache: "no-store" });
+      const { percent } = await response.json();
+      if (installingUpdate && percent > 0) {
+        status.textContent = percent < 100
+          ? `正在下载更新包 ${percent}%，请勿退出应用。`
+          : "下载完成，正在校验并准备安装。";
+      }
+    } catch (_) {}
+  }, 1000);
+  try {
+    const version = encodeURIComponent(modal.dataset.version);
+    const response = await fetch(`${API_ROOT}/app_update/install?version=${version}`, {
+      method: "POST",
+      referrerPolicy: "same-origin",
+      headers: { "X-Requested-With": "XMLHttpRequest" },
+    });
+    const result = await response.json();
+    if (response.ok && result.installer_opened) {
+      status.textContent = "已打开安装包，请在系统安装器中完成更新。";
+      status.className = "setting-inline-status success";
+      if (modal.style.display === "none") showToast("安装包已就绪", status.textContent, "success");
+      return;
+    }
+    if (!response.ok || !result.restart_required) {
+      throw new Error(result.error || "安装更新失败，请重试或打开发布页手动下载");
+    }
+    updateInstalled = true;
+    showInstallAction(false);
+    showUpdateInstalled();
+    if (modal.style.display === "none") showToast("更新已安装", status.textContent, "success");
+  } catch (error) {
+    status.className = "setting-inline-status error";
+    status.textContent = error.message || "安装更新失败，请稍后重试";
+    if (modal.style.display === "none") showToast("更新失败", status.textContent, "error");
+  } finally {
+    clearInterval(progressTimer);
+    installingUpdate = false;
+    button.disabled = false;
+    button.innerHTML = '<i class="fa-solid fa-download"></i> 下载并安装';
+  }
+}
+
 async function openAboutAppModal() {
+  if (installingUpdate || updateInstalled) return openUpdateModal();
+  showInstallAction(false);
   const title = document.getElementById("appUpdateTitle");
   if (title) title.textContent = "关于 go-music-dl";
   const summary = document.getElementById("appUpdateSummary");
   if (summary) summary.textContent = "正在读取 GitHub 版本信息...";
   openUpdateModal();
-  await checkAppUpdate({ showNoUpdate: true, silent: true });
+  const result = await checkAppUpdate({ showNoUpdate: true, silent: true });
+  if (!result && summary) summary.textContent = "暂时无法读取 GitHub 版本信息";
 }
 
 function closeUpdateModal() {
@@ -6397,10 +6762,10 @@ function createDownloadRequestID() {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
-async function enqueueDownloadURLs(urls) {
-  const songs = urls.map(raw => {
+async function enqueueDownloadURLs(urls, durations = []) {
+  const songs = urls.map((raw, index) => {
     const params = new URL(raw, window.location.href).searchParams;
-    return Object.fromEntries(["id", "source", "name", "artist", "album", "cover", "extra"].map(key => [key, params.get(key) || ""]).concat([["embed", params.get("embed") === "1"]]));
+    return Object.fromEntries(["id", "source", "name", "artist", "album", "cover", "extra"].map(key => [key, params.get(key) || ""]).concat([["duration", parsePositiveInt(durations[index] || params.get("duration"), 0)], ["embed", params.get("embed") === "1"]]));
   });
   const response = await fetch(`${API_ROOT}/api/downloads/queue`, {
     method: "POST",
@@ -6447,6 +6812,8 @@ async function loadDownloadQueue(page = downloadQueuePage) {
     const badge = document.getElementById("download-queue-badge");
     if (badge) { badge.textContent = active > 999 ? "999+" : active; badge.hidden = !active; }
     if (summary) summary.innerHTML = `<div class="queue-overview"><strong>${finished}<small> / ${total} 已处理</small></strong><span>下载中 ${c.downloading || 0} · 等待 ${c.waiting || 0}</span></div><progress max="${total || 1}" value="${finished}" aria-label="队列总体进度"></progress><div class="queue-outcomes">成功 ${c.success || 0} · 跳过 ${c.skipped || 0} · 失败 ${c.failed || 0} · 已取消 ${c.canceled || 0}</div>`;
+    const retrySync = document.getElementById("retry-sync-all");
+    if (retrySync) retrySync.hidden = downloadQueueFilter !== "sync" || !data.total;
     const renderKey = JSON.stringify([data.page, downloadQueueFilter, data.tasks]);
     if (list && renderKey !== downloadQueueRenderKey) {
       downloadQueueRenderKey = renderKey;
@@ -6455,11 +6822,13 @@ async function loadDownloadQueue(page = downloadQueuePage) {
         // 本地文件已保存仍可能伴随 WebDAV 或元数据失败，不能显示无条件成功。
         const hasWarning = task.Status === "success" && !!String(task.Warning || "").trim();
         const statusClass = hasWarning ? "warning" : task.Status;
-        const statusLabel = hasWarning ? "下载完成，有警告" : labels[task.Status] || "未知状态";
-        const action = task.Status === "waiting" ? `<button type="button" class="btn-pill queue-secondary-action" onclick="downloadQueueAction(${task.ID},'cancel')">取消</button>` : ["failed","canceled"].includes(task.Status) ? `<button type="button" class="btn-pill queue-secondary-action" onclick="downloadQueueAction(${task.ID},'retry')">重试</button>` : "";
+        const statusLabel = task.SyncQueued ? "已排队补传" : task.SyncPending ? "WebDAV 待补传" : hasWarning ? "下载完成，有警告" : labels[task.Status] || "未知状态";
+        const action = task.SyncPending && !task.SyncQueued
+          ? '<button type="button" class="btn-pill btn-pill-dl" onclick="downloadQueueAction(' + task.ID + ',\'sync\')">' + (task.SyncPending === 'lyric' ? '补传歌词' : '补传') + '</button>'
+          : task.Status === "waiting" ? `<button type="button" class="btn-pill queue-secondary-action" onclick="downloadQueueAction(${task.ID},'cancel')">取消</button>` : ["failed","canceled"].includes(task.Status) ? `<button type="button" class="btn-pill queue-secondary-action" onclick="downloadQueueAction(${task.ID},'retry')">重试</button>` : "";
         // reveal 按钮只在任务保存了真实本地路径时可用；直传任务 Path 为空、只有 RemotePath。
         const hasLocalPath = ["success","skipped"].includes(task.Status) && !!String(task.Path || "").trim() && !String(task.Path).startsWith("WebDAV:");
-        const reveal = hasLocalPath ? `<button type="button" class="btn-pill queue-reveal-button" data-reveal-download-queue="${task.ID}" onclick="revealDownloadFile('queue',${task.ID})" title="打开文件目录" aria-label="打开文件目录：${escapeHtml(task.Name || "未知歌曲")}"><i class="fa-solid fa-folder-open" aria-hidden="true"></i><span class="download-action-label">打开文件目录</span></button>` : "";
+        const reveal = hasLocalPath ? `<button type="button" class="btn-pill queue-reveal-button" data-reveal-download-queue="${task.ID}" onclick="revealDownloadFile('queue',${task.ID})" title="打开文件目录" aria-label="打开文件目录：${escapeHtml(task.Name || "未知歌曲")}"><i class="fa-solid fa-folder-open" aria-hidden="true"></i></button>` : "";
         // 路径展示：本地与云端并存时两行分别展示（RemotePath 为云端，Path 为本地）
         const pathParts = [];
         if (String(task.RemotePath || "").trim() !== "") pathParts.push(task.RemotePath);
@@ -6470,7 +6839,7 @@ async function loadDownloadQueue(page = downloadQueuePage) {
             : (task.Directory || "") + "/…")
           : task.Directory || ""));
         const detailHTML = String(detail).split(" | ").map((s) => escapeHtml(s)).join("<br>");
-        return `<article class="queue-task"><div class="queue-task-main"><strong>${escapeHtml(task.Name || "未知歌曲")}</strong><span>${escapeHtml(task.Artist || "未知歌手")} · ${escapeHtml(task.Source)}</span><small>${detailHTML}</small></div><div class="queue-task-action"><span class="queue-status queue-status-${escapeHtml(statusClass)}">${statusLabel}</span><div class="queue-task-buttons">${reveal}${action}<button type="button" class="queue-delete-button" onclick="removeDownloadQueueTask(${task.ID})" title="删除任务" aria-label="删除任务：${escapeHtml(task.Name || "未知歌曲")}"><i class="fa-solid fa-trash-can" aria-hidden="true"></i></button></div></div></article>`;
+        return `<article class="queue-task"><div class="queue-task-main"><strong>${escapeHtml(task.Name || "未知歌曲")}</strong><span>${escapeHtml(task.Artist || "未知歌手")} · ${escapeHtml(sourceDisplayName(task.Source) + (task.ActualSource && task.ActualSource !== task.Source ? " → " + sourceDisplayName(task.ActualSource) : ""))}</span><small>${detailHTML}</small></div><div class="queue-task-action"><span class="queue-status queue-status-${escapeHtml(statusClass)}">${statusLabel}</span><div class="queue-task-buttons">${reveal}${action}<button type="button" class="queue-delete-button" onclick="removeDownloadQueueTask(${task.ID})" title="删除任务" aria-label="删除任务：${escapeHtml(task.Name || "未知歌曲")}"><i class="fa-solid fa-trash-can" aria-hidden="true"></i></button></div></div></article>`;
       }).join("") || '<div class="download-records-empty">暂无任务。选择歌曲后点击“批量下载”即可加入队列。</div>';
     }
     const pagination = document.getElementById("download-queue-pagination");
@@ -6489,6 +6858,11 @@ async function loadDownloadQueue(page = downloadQueuePage) {
 
 async function downloadQueueAction(id, action) {
   try {
+    if (action === "sync" && !(await confirmAppAction({
+      title: id === "all" ? "补传全部失败项" : "补传失败项",
+      message: "将读取原始本地文件并上传到当前设置的 WebDAV 目录。已成功的音频不会重复上传。",
+      confirmLabel: "开始补传",
+    }))) return;
     const response = await fetch(`${API_ROOT}/api/downloads/queue/${id}/${action}`, {method:"POST", headers:{"X-Requested-With":"XMLHttpRequest"}});
     const data = await response.json();
     if (!response.ok || data.error) throw new Error(data.error || "操作失败");
@@ -6525,7 +6899,7 @@ async function revealDownloadFile(kind, id) {
     if (!response.ok || payload.error) {
       throw new Error(payload.error || "当前环境无法定位下载文件");
     }
-    showToast("已在文件管理器中定位", payload.path || "下载文件", "success", 3500);
+    showDownloadLocation(payload, "下载文件", "已在文件管理器中定位");
   } catch (error) {
     showToast(
       "无法打开文件目录",
@@ -6564,11 +6938,10 @@ async function revealLocalMusicFileFromButton(button) {
     if (!response.ok || payload.error) {
       throw new Error(payload.error || "当前环境无法定位本地音乐文件");
     }
-    showToast(
+    showDownloadLocation(
+      payload,
+      card?.dataset.name || "本地音乐",
       "已在文件管理器中定位",
-      payload.path || card?.dataset.name || "本地音乐",
-      "success",
-      3500,
     );
   } catch (error) {
     showToast(
@@ -6705,17 +7078,26 @@ async function loadDownloadRecordsPage(page = 1) {
           ? { className: "is-skipped", icon: "fa-forward", label: "跳过" }
           : { className: "is-failed", icon: "fa-xmark", label: "失败" };
       const errHint = r.Error ? ` title="${escapeHtml(r.Error)}"` : "";
-      const time = r.CreatedAt ? new Date(r.CreatedAt).toLocaleString() : "";
+      const created = r.CreatedAt ? new Date(r.CreatedAt) : null;
+      const time = created && Number.isFinite(created.getTime()) ? created : null;
+      const dateText = time ? time.toLocaleDateString("zh-CN") : "—";
+      const clockText = time ? time.toLocaleTimeString("zh-CN", { hour12: false }) : "";
+      const source = escapeHtml(sourceDisplayName(r.Source));
+      const artist = escapeHtml(r.Artist || "");
+      const mobileMeta = [artist, source].filter(Boolean).join(" · ");
       // 直传 WebDAV 的记录没有本地文件路径，不显示「打开文件目录」
       const reveal = ["success","skipped"].includes(r.Status) && r.LocalRevealable !== false && (String(r.RelPath || "").trim() !== "" || r.LocalRevealable === true)
-        ? `<button type="button" class="download-record-reveal" data-reveal-download-record="${r.ID}" onclick="revealDownloadFile('record',${r.ID})" title="打开文件目录" aria-label="打开文件目录：${escapeHtml(r.Name || "")}"><i class="fa-solid fa-folder-open" aria-hidden="true"></i><span class="download-action-label">打开文件目录</span></button>`
+        ? `<button type="button" class="download-record-reveal" data-reveal-download-record="${r.ID}" onclick="revealDownloadFile('record',${r.ID})" title="打开文件目录" aria-label="打开文件目录：${escapeHtml(r.Name || "")}"><i class="fa-solid fa-folder-open" aria-hidden="true"></i></button>`
         : '<span class="download-record-unavailable" title="没有可定位的下载文件">-</span>';
       html += `<tr${errHint}>
-        <td><div class="download-record-name" title="${escapeHtml(r.Name || "")}">${escapeHtml(r.Name || "")}</div></td>
-        <td><div class="download-record-artist" title="${escapeHtml(r.Artist || "")}">${escapeHtml(r.Artist || "")}</div></td>
-        <td><span class="download-record-source" title="${escapeHtml(r.Source || "")}">${escapeHtml(r.Source || "")}</span></td>
+        <td>
+          <div class="download-record-name" title="${escapeHtml(r.Name || "")}">${escapeHtml(r.Name || "")}</div>
+          <div class="download-record-mobile-meta" title="${mobileMeta}">${mobileMeta}</div>
+        </td>
+        <td><div class="download-record-artist" title="${artist}">${artist}</div></td>
+        <td><span class="download-record-source" title="${source}">${source}</span></td>
         <td><span class="download-record-status ${status.className}"><i class="fa-solid ${status.icon}"></i>${status.label}</span></td>
-        <td class="download-record-time" title="${escapeHtml(time)}">${escapeHtml(time)}</td>
+        <td class="download-record-time" title="${time ? time.toLocaleString() : ""}">${dateText}<br>${clockText}</td>
         <td class="download-record-actions-col">${reveal}</td>
       </tr>`;
     }
@@ -6975,6 +7357,14 @@ async function pickDownloadFolder() {
 
 let openDownloadDirectoryInFlight = false;
 
+function showDownloadLocation(payload, fallback, title) {
+  if (payload.opened === false) {
+    showToast("请在系统文件管理器中查看", payload.path || fallback, "info", 8000);
+    return;
+  }
+  showToast(payload.opened ? "已打开下载目录" : title, payload.path || fallback, "success", 4000);
+}
+
 async function openDownloadDirectory() {
   if (openDownloadDirectoryInFlight) return;
   openDownloadDirectoryInFlight = true;
@@ -6999,12 +7389,7 @@ async function openDownloadDirectory() {
     if (!response.ok) {
       throw new Error(payload.error || "当前环境无法打开下载目录");
     }
-    showToast(
-      "已打开下载目录",
-      payload.path || webSettings.downloadDir,
-      "success",
-      4000,
-    );
+    showDownloadLocation(payload, webSettings.downloadDir, "已打开下载目录");
   } catch (error) {
     showToast(
       "无法打开下载目录",
@@ -7028,7 +7413,29 @@ function proxiedGithubURL(rawURL, proxyURL, enabled) {
   return `${(proxyURL || "").replace(/\/$/, "")}/${rawURL}`;
 }
 
+function desktopExternalOpenCallback() {
+  try {
+    if (
+      typeof globalThis !== "undefined" &&
+      globalThis.callback &&
+      typeof globalThis.callback.musicDlOpenDownload === "function"
+    ) {
+      return globalThis.callback.musicDlOpenDownload;
+    }
+  } catch (_) {}
+  return null;
+}
+
 function openClientExternalURL(url, popup = null) {
+  const callback = desktopExternalOpenCallback();
+  if (callback) {
+    callback(url);
+    if (popup && !popup.closed) {
+      popup.close();
+    }
+    return true;
+  }
+
   if (popup && !popup.closed) {
     try {
       popup.opener = null;
@@ -7051,7 +7458,8 @@ async function openLatestUpdatePage(target = "download") {
   const repoURL = webSettings.updateRepoUrl || DEFAULT_UPDATE_REPO_URL;
   const proxyEnabled = !!webSettings.githubProxyEnabled;
   const proxyURL = webSettings.githubProxyUrl || DEFAULT_GITHUB_PROXY_URL;
-  const popup = window.open("about:blank", "_blank");
+  const callback = desktopExternalOpenCallback();
+  const popup = callback ? null : window.open("about:blank", "_blank");
 
   let downloadURL = modal?.dataset.rawDownloadUrl || "";
   let releaseURL = modal?.dataset.releaseUrl || "";
@@ -7090,6 +7498,7 @@ async function openLatestUpdatePage(target = "download") {
 
 let systemConfigLoadSequence = 0;
 let systemConfigLoadController = null;
+let cookieQualityRefreshRequired = false;
 
 function setSystemConfigLoading(loading, loadingText = "正在加载设置...") {
   const modal = document.getElementById("cookieModal");
@@ -7104,6 +7513,7 @@ function setSystemConfigLoading(loading, loadingText = "正在加载设置...") 
 }
 
 function syncSavedCookieBaselines(cookies = {}) {
+  cookieQualityRefreshRequired = false;
   document.querySelectorAll('input[id^="cookie-"]').forEach((input) => {
     const source = String(input.id || "").replace(/^cookie-/, "");
     const value = Object.prototype.hasOwnProperty.call(cookies, source)
@@ -7123,7 +7533,7 @@ function changedCookieAudioQualitySources(cookies = {}) {
       .toLowerCase();
     const value = String(cookies[source] ?? "");
     const savedValue = String(input.dataset.savedCookie ?? "");
-    if (source && value.trim() && value !== savedValue) {
+    if (source && value !== savedValue) {
       changed.add(source);
     }
   });
@@ -7157,11 +7567,8 @@ async function openSystemConfig(initialTab = "general") {
 
   try {
     const [cookiesResponse, settingsResponse] = await Promise.all([
-      fetch(API_ROOT + "/cookies", {
-        headers: { Accept: "application/json" },
-        signal: controller.signal,
-      }),
-      fetch(API_ROOT + "/settings", { signal: controller.signal }),
+      fetchConfigRead("/cookies", controller.signal),
+      fetchConfigRead("/settings", controller.signal),
     ]);
     const cookies = await cookiesResponse.json().catch(() => null);
     const settings = await settingsResponse.json().catch(() => null);
@@ -7178,6 +7585,9 @@ async function openSystemConfig(initialTab = "general") {
     syncSavedCookieBaselines(cookies || {});
     bindSettingsTabs();
     setAuthFloatLoggedIn(true);
+    if (!settings?.audioQualityOptions) {
+      void refreshConfigQuality(requestSequence);
+    }
   } catch (error) {
     if (
       requestSequence !== systemConfigLoadSequence ||
@@ -7199,7 +7609,148 @@ function openCookieModal() {
   openSystemConfig();
 }
 
+// ===== 敏感操作：二次密码确认 + AI 访问密钥 =====
+let pendingSensitiveAction = null;
+
+function showPasswordConfirm(title, desc, action) {
+  pendingSensitiveAction = action;
+  const modal = document.getElementById("passwordConfirmModal");
+  if (!modal) return;
+  const t = document.getElementById("pwdConfirmTitle");
+  const d = document.getElementById("pwdConfirmDesc");
+  const err = document.getElementById("pwdConfirmError");
+  const input = document.getElementById("pwdConfirmInput");
+  if (t) t.textContent = title || "请输入管理员密码";
+  if (d) d.textContent = desc || "此操作需要再次验证身份";
+  if (err) { err.style.display = "none"; err.textContent = ""; }
+  if (input) { input.value = ""; }
+  modal.style.display = "flex";
+  if (input && !input.dataset.enterBound) {
+    input.dataset.enterBound = "1";
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); submitPasswordConfirm(); }
+    });
+  }
+  setTimeout(() => input && input.focus(), 50);
+}
+
+function closePasswordConfirm() {
+  const modal = document.getElementById("passwordConfirmModal");
+  if (modal) modal.style.display = "none";
+  pendingSensitiveAction = null;
+}
+
+async function postSensitive(url, body) {
+  const resp = await fetch(API_ROOT + url, {
+    method: "POST",
+    headers: {"Content-Type": "application/json", Accept: "application/json", "X-Requested-With": "XMLHttpRequest"},
+    body: JSON.stringify(body || {}),
+  });
+  const payload = await resp.json().catch(() => null);
+  if (!resp.ok || (payload && payload.error)) {
+    throw new Error((payload && payload.error) || "操作失败");
+  }
+  return payload;
+}
+
+async function submitPasswordConfirm() {
+  const input = document.getElementById("pwdConfirmInput");
+  const err = document.getElementById("pwdConfirmError");
+  const password = input ? input.value : "";
+  if (!password) {
+    if (err) { err.textContent = "请输入密码"; err.style.display = "block"; }
+    return;
+  }
+  const action = pendingSensitiveAction;
+  if (!action) return;
+  const btn = document.querySelector("#passwordConfirmModal .auth-submit");
+  if (btn) btn.disabled = true;
+  try {
+    if (action.type === "require-auth") {
+      await postSensitive("/auth/require-auth", {password, enabled: action.enabled});
+      webSettings.requireAuth = action.enabled;
+      const cb = document.getElementById("setting-require-auth");
+      if (cb) cb.checked = action.enabled;
+      syncAITokenSection();
+      showToast(action.enabled ? "已开启远程访问密码" : "已关闭远程访问密码", "", "success");
+    } else if (action.type === "ai-token-toggle") {
+      await postSensitive("/auth/ai-token-toggle", {password, enabled: action.enabled});
+      webSettings.aiTokenRequired = action.enabled;
+      const cb = document.getElementById("setting-ai-token-required");
+      if (cb) cb.checked = action.enabled;
+      syncAITokenSection();
+      showToast(action.enabled ? "已开启 AI 接口密钥" : "已关闭 AI 接口密钥", "", "success");
+    } else if (action.type === "token-view" || action.type === "token-refresh") {
+      const url = action.type === "token-view" ? "/auth/ai-token/view" : "/auth/ai-token/refresh";
+      const payload = await postSensitive(url, {password});
+      const box = document.getElementById("ai-token-value");
+      if (box) { box.style.display = "block"; box.textContent = payload.token || ""; }
+      showToast(action.type === "token-view" ? "密钥已显示" : "密钥已刷新，旧密钥已失效", "", "success");
+    }
+    closePasswordConfirm();
+  } catch (e) {
+    if (err) { err.textContent = e.message || "验证失败"; err.style.display = "block"; }
+    if (action.type === "require-auth") {
+      const cb = document.getElementById("setting-require-auth");
+      if (cb) cb.checked = !action.enabled;
+    } else if (action.type === "ai-token-toggle") {
+      const cb = document.getElementById("setting-ai-token-required");
+      if (cb) cb.checked = !action.enabled;
+    }
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function requestAIToken(kind) {
+  if (kind === "view") {
+    showPasswordConfirm("查看 AI 密钥", "再次输入管理员密码以显示密钥明文", {type: "token-view"});
+  } else if (kind === "refresh") {
+    showPasswordConfirm("刷新 AI 密钥", "刷新后旧密钥立即失效，再次输入管理员密码确认", {type: "token-refresh"});
+  }
+}
+
+function onRequireAuthToggle() {
+  const cb = document.getElementById("setting-require-auth");
+  if (!cb) return;
+  const next = cb.checked;
+  cb.checked = webSettings.requireAuth;
+  showPasswordConfirm(
+    next ? "开启远程访问密码" : "关闭远程访问密码",
+    (next ? "开启后全站需登录。" : "关闭后恢复免登录。") + "再次输入管理员密码确认",
+    {type: "require-auth", enabled: next}
+  );
+}
+
+function onAITokenRequiredToggle() {
+  const cb = document.getElementById("setting-ai-token-required");
+  if (!cb) return;
+  const next = cb.checked;
+  cb.checked = webSettings.aiTokenRequired;
+  showPasswordConfirm(
+    next ? "开启 AI 接口密钥" : "关闭 AI 接口密钥",
+    (next ? "开启后 AI 专属接口必须带密钥。" : "关闭后 AI 接口恢复免密钥。") + "再次输入管理员密码确认",
+    {type: "ai-token-toggle", enabled: next}
+  );
+}
+
+function syncAITokenSection() {
+  const section = document.getElementById("ai-token-section");
+  if (!section) return;
+  section.style.display = webSettings.aiTokenRequired ? "block" : "none";
+  if (!webSettings.aiTokenRequired) {
+    const box = document.getElementById("ai-token-value");
+    if (box) { box.style.display = "none"; box.textContent = ""; }
+  }
+}
+
 async function saveCookies() {
+  const separatorInput = document.getElementById("setting-download-artist-separator");
+  if (separatorInput && !separatorInput.checkValidity()) {
+    document.getElementById("settings-tab-download")?.click();
+    separatorInput.reportValidity();
+    return;
+  }
   const webPageSizeInput = document.getElementById("setting-web-page-size");
   const cliPageSizeInput = document.getElementById("setting-cli-page-size");
   const previousSearchFilters = {
@@ -7211,8 +7762,15 @@ async function saveCookies() {
   let nextSettings;
   try {
     nextSettings = normalizeWebSettings({
+      // requireAuth / aiTokenRequired 不随普通设置保存，只走各自的二次密码验证接口
+      requireAuth: webSettings.requireAuth,
+      aiTokenRequired: webSettings.aiTokenRequired,
       embedDownload: !!document.getElementById("setting-embed-download")
         ?.checked,
+      lyricSaveFormat: document.getElementById("setting-lyric-save-format")
+        ?.value ?? webSettings.lyricSaveFormat,
+      generateAlbumM3U8: document.getElementById("setting-generate-album-m3u8")
+        ?.checked ?? webSettings.generateAlbumM3U8,
       downloadLyricsToLocal: !!document.getElementById(
         "setting-download-lyrics-to-local",
       )?.checked,
@@ -7222,12 +7780,16 @@ async function saveCookies() {
       downloadFilenameTemplate:
         document.getElementById("setting-download-filename-template")?.value ||
         "",
+      downloadArtistSeparator: separatorInput?.value ?? webSettings.downloadArtistSeparator,
       downloadTipDuration: parsePositiveInt(
         document.getElementById("setting-download-tip-duration")?.value,
         DEFAULT_DOWNLOAD_TIP_DURATION,
       ),
       defaultAudioQuality: normalizeAudioQuality(webSettings.defaultAudioQuality),
-      audioQualityDefaults: readAudioQualityDefaultsFromForm(),
+      audioQualityDefaults: {
+        ...webSettings.audioQualityDefaults,
+        ...readAudioQualityDefaultsFromForm(),
+      },
       webdavEnabled: !!document.getElementById("setting-webdav-enabled")
         ?.checked,
       webdavUrl: document.getElementById("setting-webdav-url")?.value || "",
@@ -7314,11 +7876,10 @@ async function saveCookies() {
       lanControlEnabled: document.getElementById("setting-lan-control-enabled")
         ? !!document.getElementById("setting-lan-control-enabled").checked
         : webSettings.lanControlEnabled,
-      normalizePlaybackVolume: document.getElementById(
-        "setting-normalize-playback-volume",
-      )
-        ? !!document.getElementById("setting-normalize-playback-volume").checked
-        : webSettings.normalizePlaybackVolume,
+      normalizePlaybackVolume:
+        !useIOSMediaPlayback && document.getElementById("setting-normalize-playback-volume")
+          ? !!document.getElementById("setting-normalize-playback-volume").checked
+          : webSettings.normalizePlaybackVolume,
     });
   } catch (error) {
     setShortcutCaptureStatus(error.message, true);
@@ -7331,8 +7892,18 @@ async function saveCookies() {
     data[input.id.replace("cookie-", "")] = input.value;
   });
   const changedCookieSources = changedCookieAudioQualitySources(data);
+  // Cookies and settings are separate writes. A failed save can leave the
+  // server and the displayed qualities ahead of the last successful baseline.
+  const refreshQuality = cookieQualityRefreshRequired || changedCookieSources.length > 0;
+  // Clearing a cookie changes availability but must not upgrade quality.
+  const newCookieSources = changedCookieSources.filter((source) => data[source]?.trim());
 
-  setSystemConfigLoading(true, "正在探测可用音质...");
+  // Ignore a background quality lookup that used the previous cookies.
+  if (refreshQuality) {
+    cookieQualityRefreshRequired = true;
+    systemConfigLoadSequence++;
+  }
+  setSystemConfigLoading(true, refreshQuality ? "正在探测可用音质..." : "正在保存设置...");
   try {
     const [cookiesResponse, settingsResponse] = await (async () => {
       const cookiesResponse = await fetch(API_ROOT + "/cookies", {
@@ -7351,25 +7922,28 @@ async function saveCookies() {
         throw new Error(cookiesPayload?.error || "保存 Cookie 失败，请稍后重试");
       }
 
-      const qualityResponse = await fetch(API_ROOT + "/settings", {
-        headers: {Accept: "application/json"},
-      });
-      const qualityPayload = await qualityResponse.json().catch(() => null);
-      if (!qualityResponse.ok) {
-        throw new Error(qualityPayload?.error || "读取可用音质失败");
-      }
-      applyAudioQualityRuntimeOptions(qualityPayload);
-      nextSettings.audioQualityDefaults =
-        applyHighestAvailableAudioQualityDefaults(
+      if (refreshQuality) {
+        const qualityResponse = await fetch(API_ROOT + "/settings", {
+          headers: {Accept: "application/json"},
+        });
+        const qualityPayload = await qualityResponse.json().catch(() => null);
+        if (!qualityResponse.ok || !qualityPayload) {
+          throw new Error(qualityPayload?.error || "读取可用音质失败");
+        }
+        applyAudioQualityRuntimeOptions(qualityPayload);
+        nextSettings.audioQualityDefaults =
+          applyHighestAvailableAudioQualityDefaults(
+            nextSettings.audioQualityDefaults,
+            newCookieSources,
+          );
+        nextSettings.audioQualityDefaults = populateAudioQualityDefaults(
           nextSettings.audioQualityDefaults,
-          changedCookieSources,
         );
-      nextSettings.audioQualityDefaults = populateAudioQualityDefaults(
-        nextSettings.audioQualityDefaults,
-      );
-      nextSettings = normalizeWebSettings(nextSettings);
+        nextSettings = normalizeWebSettings(nextSettings);
+      }
 
-      const settingsResponse = await fetch(API_ROOT + "/settings", {
+      const path = refreshQuality ? "/settings" : "/settings?local=1";
+      const settingsResponse = await fetch(API_ROOT + path, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -7391,7 +7965,15 @@ async function saveCookies() {
         savedSettings?.error || cookiesPayload?.error || "保存失败，请稍后重试",
       );
     }
-    applyWebSettings(savedSettings || nextSettings);
+    const desktopLyricsToggle = document.getElementById("setting-desktop-lyrics");
+    if (desktopLyricsToggle) {
+      window.musicDlDesktopLyrics?.saveStyle();
+      window.musicDlDesktopLyrics?.setEnabled(desktopLyricsToggle.checked);
+    }
+    // Local saves must not reset a pending, completed or failed lookup.
+    applyWebSettings(savedSettings || nextSettings, {
+      keepQualityForm: !refreshQuality && !savedSettings?.audioQualityOptions,
+    });
     const filtersChanged =
       previousSearchFilters.filterVersionKeywords !==
         webSettings.filterVersionKeywords ||
@@ -7404,13 +7986,13 @@ async function saveCookies() {
     }
     setAuthFloatLoggedIn(true);
     syncSavedCookieBaselines(data);
-    const upgradedSourceLabels = changedCookieSources
+    const upgradedSourceLabels = newCookieSources
       .filter(
         (source) =>
           Object.prototype.hasOwnProperty.call(audioQualityOptions, source) &&
           audioQualityOptions[source]?.length,
       )
-      .map((source) => AUDIO_QUALITY_SOURCE_LABELS[source] || source);
+      .map((source) => sourceDisplayName(source));
     showToast(
       "设置已保存",
       upgradedSourceLabels.length
@@ -8148,11 +8730,12 @@ function bindMediaKeyFallback() {
 }
 
 const KaraokeLyrics = (() => {
-  const timeRe = /\[(\d+):(\d+)\.(\d{1,3})\]/g;
+  const timeRe = /\[(\d+):(\d+)(?:[.:](\d{1,3}))?\]/g;
   const fallbackLineDuration = 1200;
   let container = null;
   let body = null;
   let currentKey = "";
+  let parsed = null;
   let timeline = null;
   let animationFrame = 0;
 
@@ -8199,7 +8782,7 @@ const KaraokeLyrics = (() => {
   }
 
   function canRender() {
-    return timeline && !document.hidden && !document.body.classList.contains("vg-open") &&
+    return timeline && floatingLyricsEnabled() && !document.hidden && !document.body.classList.contains("vg-open") &&
       !container.parentElement?.classList.contains("aplayer-lrc-hide");
   }
 
@@ -8217,7 +8800,7 @@ const KaraokeLyrics = (() => {
     if (canRender() && ap?.audio) animationTick();
   }
 
-  document.addEventListener("visibilitychange", refresh);
+  globalThis.document?.addEventListener("visibilitychange", refresh);
 
   function timeToMs(parts) {
     const minute = Number(parts[1]) || 0;
@@ -8229,6 +8812,7 @@ const KaraokeLyrics = (() => {
   }
 
   function parseLine(line) {
+    line = line.replace(/<(\d+:\d+(?:[.:]\d{1,3})?)>/g, "[$1]");
     timeRe.lastIndex = 0;
     const matches = Array.from(line.matchAll(timeRe));
     if (matches.length === 0) return null;
@@ -8439,42 +9023,53 @@ const KaraokeLyrics = (() => {
   function hide() {
     stopLoop();
     timeline = null;
-    currentKey = "";
     if (!container) return;
     body.innerHTML = "";
     container.hidden = true;
     document.body.classList.remove("karaoke-lyrics-active");
   }
 
+  function reset() {
+    currentKey = "";
+    parsed = null;
+    window.musicDlDesktopLyrics?.track(null);
+    hide();
+  }
+
+  function displayParsed() {
+    if (!parsed) return;
+    window.musicDlDesktopLyrics?.track(parsed.groups);
+    if (!floatingLyricsEnabled() || parsed.type !== "karaoke") {
+      if (timeline) hide();
+      return;
+    }
+    if (!timeline) show(parsed.groups);
+    else refresh();
+  }
+
   async function load(audio) {
     ensureContainer();
-    if (!floatingLyricsEnabled()) {
-      hide();
-      return;
-    }
+    if (!playbackLyricsEnabled() || !audio) return reset();
     const key = `${audio?.source || ""}:${audio?.custom_id || ""}:${audio?.raw_lrc || audio?.lrc || ""}`;
-    if (!audio || !key.trim()) {
-      hide();
-      return;
-    }
-    if (key === currentKey) {
-      update();
-      return;
-    }
-    hide();
+    if (key === currentKey) return displayParsed();
+    reset();
     currentKey = key;
 
     const url = audio.raw_lrc || audio.lrc;
     if (!url) return;
     try {
       const response = await fetch(url);
-      if (!response.ok) return;
+      if (!response.ok) {
+        if (key === currentKey) reset();
+        return;
+      }
       const raw = await response.text();
-      if (key !== currentKey || !floatingLyricsEnabled()) return;
-      const parsed = parse(raw);
-      if (parsed.type === "karaoke") show(parsed.groups);
+      if (key !== currentKey) return;
+      if (!playbackLyricsEnabled()) return reset();
+      parsed = parse(raw);
+      displayParsed();
     } catch (_) {
-      if (key === currentKey) hide();
+      if (key === currentKey) reset();
     }
   }
 
@@ -8491,7 +9086,7 @@ const KaraokeLyrics = (() => {
     update();
   }
 
-  return { load, update, onTimeUpdate, refresh, suspend, hide, parse, createTimeline };
+  return { load, update, onTimeUpdate, refresh, suspend, hide: reset, parse, createTimeline };
 })();
 
 window.KaraokeLyrics = KaraokeLyrics;
@@ -9148,7 +9743,7 @@ function stepPlaybackVolumeNormalizer() {
 }
 
 function syncPlaybackVolumeNormalizer() {
-  const enabled = !!webSettings.normalizePlaybackVolume;
+  const enabled = !useIOSMediaPlayback && !!webSettings.normalizePlaybackVolume;
   const videoGen = window.VideoGen;
   if (videoGen && typeof videoGen.setVolumeNormalizationEnabled === "function") {
     videoGen.setVolumeNormalizationEnabled(enabled);
@@ -9862,6 +10457,7 @@ applyPlayerPlaybackRate(playerSpeed);
 
 setupMediaSession();
 if (ap?.audio) {
+  window.musicDlDesktopLyrics?.attach(ap.audio, syncFloatingLyricsSetting);
   ap.audio.addEventListener("timeupdate", KaraokeLyrics.onTimeUpdate);
   // APlayer notifies listeners before changing its visibility class.
   ap.on("lrcshow", () => queueMicrotask(KaraokeLyrics.refresh));
@@ -10365,7 +10961,7 @@ function updateCardWithSong(card, song, options = {}) {
   const sourceTag = card.querySelector(".tag-src, .tag-local");
   if (sourceTag) {
     const isLocal = isLocalMusicSourceValue(song.source);
-    sourceTag.textContent = isLocal ? "本地" : song.source;
+    sourceTag.textContent = isLocal ? "本地" : sourceDisplayName(song.source);
     sourceTag.classList.toggle("tag-local", isLocal);
     sourceTag.classList.toggle("tag-src", !isLocal);
   }
@@ -10469,7 +11065,7 @@ function updateCardWithSong(card, song, options = {}) {
   if (shouldInspect) {
     queueInspectSong(card);
   }
-  syncSongToAPlayer(oldId, song);
+  if (!options.preservePlayback) syncSongToAPlayer(oldId, song);
   if (currentPlayingId === song.id) {
     syncMediaSession();
   }
@@ -10527,10 +11123,17 @@ function switchSource(btn, options = {}) {
   btn.style.opacity = "0.6";
 
   const duration = ds.duration || "";
-  const url = `${API_ROOT}/switch_source?name=${encodeURIComponent(name)}&artist=${encodeURIComponent(artist)}&source=${encodeURIComponent(source)}&duration=${encodeURIComponent(duration)}`;
+  const url = `${API_ROOT}/switch_source?auto=${options.auto ? 1 : 0}&name=${encodeURIComponent(name)}&artist=${encodeURIComponent(artist)}&source=${encodeURIComponent(source)}&duration=${encodeURIComponent(duration)}`;
   return fetch(url)
     .then((r) => (r.ok ? r.json() : Promise.reject()))
-    .then((song) => {
+    .then(async (song) => {
+      if (!options.auto && (song.score < 0.98 || (duration && song.duration && Math.abs(Number(duration) - song.duration) > 3))) {
+        if (!(await confirmAppAction({
+          title: "请核对换源版本",
+          message: "原曲为「" + artist + " - " + name + "」，是否换为「" + song.artist + " - " + song.name + "」？",
+          confirmLabel: "确认换源",
+        }))) return false;
+      }
       updateCardWithSong(card, song);
       clearSongCardSelection(card, { deferToolbar: !!options.deferToolbar });
       return true;
@@ -10580,6 +11183,7 @@ async function expandPlaybackQueue({local, url, totalPages}) {
   const seen = new Set(ap.list.audios.map(key));
   const append = songs => {
     if (controller.signal.aborted || playbackExpansionController !== controller) return;
+    for (const entry of ap.list.audios) seen.add(key(entry));
     const additions = [];
     for (const song of songs) {
       const entry = playbackEntryFromSong(song);
@@ -11139,7 +11743,7 @@ async function runBatchDownload() {
   if (!songs.length) return;
   if (!(await confirmBatchDownload(songs.length))) return;
   try {
-    const result = await enqueueDownloadURLs(songs.map(song => song.url));
+    const result = await enqueueDownloadURLs(songs.map(song => song.url), songs.map(song => song.duration));
     showToast("已加入下载队列", `新增 ${result.added} 首，队列中已存在 ${result.existing} 首。可继续翻页追加，进度请查看右侧“下载管理”。`, "success", downloadNoticeDuration());
     await openDownloadRecordsModal();
   } catch (error) {
@@ -11325,6 +11929,7 @@ async function batchSwitchSource(options = {}) {
       if (switchBtn) {
         await switchSource(switchBtn, {
           silent: !!options.silent,
+          auto: !!options.auto,
           deferToolbar: true,
         });
       }
@@ -11860,7 +12465,7 @@ async function downloadWholeCollection(button) {
     const response = await fetch(`${API_ROOT}/api/downloads/queue/container`, {
       method: "POST",
       headers: {"Content-Type":"application/json", "X-Requested-With":"XMLHttpRequest"},
-      body: JSON.stringify({request_id:createDownloadRequestID(),kind:button.dataset.containerKind,id:button.dataset.containerId,source:button.dataset.containerSource || "",link:button.dataset.containerLink || "",creator:button.dataset.creator || "",embed:!!webSettings.embedDownload}),
+      body: JSON.stringify({request_id:createDownloadRequestID(),playlist_name:button.dataset.playlistName || "歌单",kind:button.dataset.containerKind,id:button.dataset.containerId,source:button.dataset.containerSource || "",link:button.dataset.containerLink || "",creator:button.dataset.creator || "",embed:!!webSettings.embedDownload}),
     });
     const data = await response.json().catch(() => null);
     if (handleLocalDownloadAuthResponse(response, data)) {
@@ -11876,7 +12481,7 @@ async function downloadWholeCollection(button) {
         skippedInvalidText += `（${skippedSongs.join("、")}${skippedInvalid > skippedSongs.length ? "等" : ""}）`;
       }
     }
-    const title = skippedInvalid > 0 ? "已加入下载队列（部分跳过）" : "完整曲目已加入队列";
+    const title = skippedInvalid > 0 ? "已加入下载队列（部分跳过）" : data.playlist ? "已排队，完成后生成 M3U8" : "完整曲目已加入队列";
     const type = skippedInvalid > 0 ? "warning" : "success";
     showToast(title, `共获取 ${data.total} 首，新增 ${data.added} 首，队列中已存在 ${data.existing} 首，跳过本地音乐 ${data.skipped_local} 首${skippedInvalidText}。`, type, downloadNoticeDuration());
     await openDownloadRecordsModal();
@@ -11928,7 +12533,7 @@ function importCollectionFromButton(btn) {
       setImportCollectionButtonState(btn, true);
       alert(
         res.duplicate
-          ? "该歌单/专辑已在本地列表中"
+          ? "该歌单/专辑已在本地歌单中"
           : "导入成功，已加入本地歌单列表",
       );
     })
@@ -12158,7 +12763,7 @@ function playbackSessionSong(audio) {
   return {
     id:String(audio.custom_id || ""), source:String(audio.source || ""),
     name:audio.name || "", artist:audio.artist || "", album:audio.album || "",
-    cover:audio.cover || "", duration:Number(audio.duration) || 0,
+    cover:String(audio.cover || "").startsWith("https://via.placeholder.com/") ? "" : audio.cover || "", duration:Number(audio.duration) || 0,
     extra:serializeSongExtra(audio.extra),
     original_id:audio.original_id || audio.custom_id,
     original_source:audio.original_source || audio.source,
@@ -12185,6 +12790,7 @@ function schedulePlaybackSessionSave() {
   // APlayer fires list events before completing its mutation. Snapshot afterward.
   queueMicrotask(() => {
     playbackSessionSavePending = false;
+    syncPlayerTrackControls();
     const songs = (ap?.list?.audios || []).map(playbackSessionSong).filter(song => song.id && song.source);
     savePlaybackPosition();
     void writePlaybackSession({version:1, songs}).catch(reportPlaybackSessionError);
@@ -12256,7 +12862,13 @@ function syncPlaybackQueueControls(player) {
     toolbar.className = "playback-queue-toolbar";
     toolbar.innerHTML = '<span class="playback-queue-count"></span><button type="button" class="btn-pill btn-pill-danger playback-queue-clear"><i class="fa-solid fa-trash-can" aria-hidden="true"></i> 清空清单</button>';
     toolbar.addEventListener("click", event => event.stopPropagation());
-    toolbar.querySelector("button").addEventListener("click", () => { void clearPlaybackQueue(); });
+    const save = document.createElement("button");
+    save.type = "button";
+    save.className = "btn-pill btn-pill-dl";
+    save.textContent = "另存歌单";
+    save.addEventListener("click", () => saveQueueAsCollection());
+    toolbar.querySelector(".playback-queue-clear").before(save);
+    toolbar.querySelector(".playback-queue-clear").addEventListener("click", () => { void clearPlaybackQueue(); });
     list.prepend(toolbar);
     // APlayer delegates every list click as a song switch. Intercept removals first.
     list.addEventListener("click", event => {
@@ -12272,7 +12884,7 @@ function syncPlaybackQueueControls(player) {
   const count = ap?.list?.audios?.length || 0;
   const label = toolbar.querySelector(".playback-queue-count");
   if (label.textContent !== `播放清单 · ${count} 首`) label.textContent = `播放清单 · ${count} 首`;
-  toolbar.querySelector("button").disabled = !count;
+  toolbar.querySelectorAll("button").forEach(button => { button.disabled = !count; });
   if (list.dataset.queueControlsCount === String(count) && (!count || ol.lastElementChild?.querySelector(".playback-remove-track"))) return;
   list.dataset.queueControlsCount = String(count);
   for (const row of ol.children) {

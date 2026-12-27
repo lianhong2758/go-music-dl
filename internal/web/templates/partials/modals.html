@@ -23,6 +23,37 @@
 
             <section id="settings-panel-general" class="settings-tab-panel" role="tabpanel" aria-labelledby="settings-tab-general" data-settings-panel="general">
                 <div class="cookie-item setting-item">
+                    <label class="setting-toggle" for="setting-require-auth">
+                        <input type="checkbox" id="setting-require-auth">
+                        <span class="setting-switch" aria-hidden="true"></span>
+                        <span class="setting-toggle-text">远程访问需要密码</span>
+                    </label>
+                    <p class="setting-hint">开启后全站需管理员登录；关闭时仅设置与 Cookie 需登录。与下方 AI 密钥开关互不依赖。<strong>切换需再次输入管理员密码。</strong></p>
+                </div>
+                <div class="cookie-item setting-item">
+                    <label class="setting-toggle" for="setting-ai-token-required">
+                        <input type="checkbox" id="setting-ai-token-required">
+                        <span class="setting-switch" aria-hidden="true"></span>
+                        <span class="setting-toggle-text">AI 接口需要密钥</span>
+                    </label>
+                    <p class="setting-hint">开启后 AI 专属接口（/api/ai/*、/llms.txt）需带密钥，网页不受影响；可与全站密码独立开启。<strong>切换需再次输入管理员密码。</strong></p>
+                </div>
+                <div id="ai-token-section" class="cookie-item setting-item" style="display: none;">
+                    <div class="settings-section-heading">
+                        <span class="settings-section-icon"><i class="fa-solid fa-key"></i></span>
+                        <span>
+                            <strong>AI 访问密钥</strong>
+                            <small>供 AI 客户端调用接口，独立于管理员密码</small>
+                        </span>
+                    </div>
+                    <p class="setting-hint">AI 客户端在请求头带 <code>Authorization: Bearer &lt;密钥&gt;</code> 或 <code>X-API-Key</code> 访问 AI 接口。查看、刷新需再次输入管理员密码，刷新后旧密钥失效。</p>
+                    <div class="ai-token-actions">
+                        <button type="button" class="btn-pill" onclick="requestAIToken('view')"><i class="fa-solid fa-eye"></i> 查看密钥</button>
+                        <button type="button" class="btn-pill btn-pill-danger" onclick="requestAIToken('refresh')"><i class="fa-solid fa-rotate"></i> 刷新密钥</button>
+                    </div>
+                    <div id="ai-token-value" class="ai-token-value" style="display: none;"></div>
+                </div>
+                <div class="cookie-item setting-item">
                     <label class="setting-toggle" for="setting-floating-lyrics">
                         <input type="checkbox" id="setting-floating-lyrics">
                         <span class="setting-switch" aria-hidden="true"></span>
@@ -187,7 +218,7 @@
                         <span class="setting-switch" aria-hidden="true"></span>
                         <span class="setting-toggle-text">自动选择无效音源并批量换源</span>
                     </label>
-                    <p class="setting-hint">音乐列表检测完成后，会自动选中当前列表全部无效歌曲并执行批量换源，默认开启。</p>
+                    <p class="setting-hint">列表失效或下载队列中的音质不可用时，自动查找同名、同歌手的版本。已知时长相差超过 3 秒的候选会跳过，下载最多换源一次。</p>
                 </div>
                 <div id="desktop-lan-settings-section" class="cookie-item setting-item desktop-lan-settings" style="display: none;">
                     <div class="settings-section-heading">
@@ -204,6 +235,44 @@
                             <span class="setting-toggle-text">关闭窗口时最小化到右下角系统托盘</span>
                         </label>
                         <p class="setting-hint">点击关闭按钮后软件保持在后台运行，可点击右下角托盘图标重新打开或右键退出。</p>
+                        <div id="desktop-lyrics-settings" hidden>
+                            <label class="setting-toggle" for="setting-desktop-lyrics">
+                                <input type="checkbox" id="setting-desktop-lyrics">
+                                <span class="setting-switch" aria-hidden="true"></span>
+                                <span class="setting-toggle-text">最小化或收进托盘时显示桌面歌词</span>
+                            </label>
+                            <p class="setting-hint">单击歌词显示或收起播放控制，拖动调整位置。锁定后鼠标可穿透，右键托盘图标即可解锁。</p>
+                            <details id="desktop-lyrics-appearance">
+                                <summary>桌面歌词外观</summary>
+                                <div class="lyric-appearance-controls">
+                                    <label>未唱颜色
+                                        <span class="color-setting-row">
+                                            <input type="color" data-lyrics-style="base" value="#ffffff">
+                                            <output class="color-setting-value"></output>
+                                        </span>
+                                    </label>
+                                    <label>描边颜色
+                                        <span class="color-setting-row">
+                                            <input type="color" data-lyrics-style="stroke" value="#000000">
+                                            <output class="color-setting-value"></output>
+                                        </span>
+                                    </label>
+                                    <label>描边宽度 <output></output>
+                                        <input type="range" data-lyrics-style="outline" min="0" max="3" step="0.5" value="0">
+                                    </label>
+                                    <label>歌词不透明度 <output></output>
+                                        <input type="range" data-lyrics-style="opacity" min="10" max="100" value="100">
+                                    </label>
+                                    <label>背景不透明度 <output></output>
+                                        <input type="range" data-lyrics-style="backdrop" min="0" max="100" value="0">
+                                    </label>
+                                </div>
+                                <div class="desktop-lyrics-preview" aria-hidden="true">
+                                    <span><span><b>桌面歌词</b> 预览</span></span>
+                                </div>
+                                <p class="setting-hint">字体、字号和高亮色沿用上方歌词设置。桌面歌词外观仅保存在本机。</p>
+                            </details>
+                        </div>
                         <label class="setting-toggle" for="setting-auto-start">
                             <input type="checkbox" id="setting-auto-start">
                             <span class="setting-switch" aria-hidden="true"></span>
@@ -289,7 +358,23 @@
                         <span class="setting-switch" aria-hidden="true"></span>
                         <span class="setting-toggle-text">保存音乐时同时生成同名 LRC</span>
                     </label>
-                    <p class="setting-hint">开启后保存音乐会在音频同目录生成标准 LRC，歌词按钮也会直接保存到本地目录；关闭时保留浏览器下载。已有同名歌词不会被覆盖。</p>
+                    <p class="setting-hint">开启后，歌词按钮也会将 LRC 保存到本地目录。关闭后，点击歌词按钮会通过浏览器下载。已有同名文件不会被覆盖。</p>
+                </div>
+                <div class="cookie-item">
+                    <label for="setting-lyric-save-format">歌词保存格式</label>
+                    <select id="setting-lyric-save-format" aria-describedby="setting-lyric-save-format-hint">
+                        <option value="line">标准逐行 LRC（默认）</option>
+                        <option value="word">增强逐字 LRC（ELRC）</option>
+                    </select>
+                    <p class="setting-hint" id="setting-lyric-save-format-hint">逐行格式兼容更多播放器。逐字格式使用尖括号标记字词时间，需要播放器支持 Enhanced LRC。音源只有逐行歌词时仍按逐行保存。此设置不影响在线播放。</p>
+                </div>
+                <div class="cookie-item setting-item">
+                    <label class="setting-toggle" for="setting-generate-album-m3u8">
+                        <input type="checkbox" id="setting-generate-album-m3u8" aria-describedby="setting-generate-album-m3u8-hint" checked>
+                        <span class="setting-switch" aria-hidden="true"></span>
+                        <span class="setting-toggle-text">下载整张专辑时自动生成 M3U8</span>
+                    </label>
+                    <p class="setting-hint" id="setting-generate-album-m3u8-hint">关闭后，新加入队列的专辑不再生成播放列表。下载整个歌单时仍会生成 M3U8。</p>
                 </div>
                 <div class="cookie-item">
                     <label for="setting-download-dir">本地下载目录</label>
@@ -320,6 +405,17 @@
                     <label for="setting-download-filename-template">音乐文件名模板</label>
                     <input type="text" id="setting-download-filename-template" placeholder="{artist} - {name}">
                     <p class="setting-hint" style="margin-left: 0;">支持 <code>{name}</code>、<code>{artist}</code>、<code>{album_artist}</code>、<code>{album}</code>、<code>{source}</code>、<code>{id}</code>、<code>{ext}</code>。专辑艺人不可用时自动使用普通艺人；未写 <code>{ext}</code> 时会自动追加扩展名；可用 <code>/</code> 或 <code>\</code> 创建相对子目录，例如 <code>{album_artist}/{album}/{name} - {artist}.{ext}</code>。</p>
+                </div>
+                <div class="cookie-item">
+                    <label for="setting-download-artist-separator">多歌手连接符</label>
+                    <div class="artist-separator-control">
+                        <input type="text" id="setting-download-artist-separator" placeholder="留空沿用音源写法" autocomplete="off" aria-describedby="artist-separator-hint artist-separator-preview">
+                        <button type="button" class="ctrl-btn primary" data-separator=" &amp; " aria-label="使用带空格的 &amp;">&amp;</button>
+                        <button type="button" class="ctrl-btn primary" data-separator="、" aria-label="使用顿号">、</button>
+                        <button type="button" class="ctrl-btn primary" data-separator=", " aria-label="使用逗号加空格">,</button>
+                    </div>
+                    <p id="artist-separator-hint" class="setting-hint" style="margin-left: 0;">仅用于文件名中的 <code>{artist}</code> 和 <code>{album_artist}</code>，不改歌曲标签。预设中，&amp; 两侧各有一个空格，英文逗号后有一个空格，顿号不加空格。自定义时保留输入的空格。</p>
+                    <p class="setting-hint" style="margin-left: 0;">预览　<output id="artist-separator-preview" for="setting-download-artist-separator">随音源而定，可能是「、」「&amp;」或「_」</output></p>
                 </div>
                 <div class="cookie-item">
                     <label for="setting-download-tip-duration">下载提示显示时长</label>
@@ -434,7 +530,7 @@
                     {{ range $source := .AllSources }}
                     {{ if ne $source "local" }}
                     <div class="cookie-item">
-                        <label>{{ $source }}</label>
+                        <label for="cookie-{{$source}}">{{ index $.SourceDescriptions $source }}</label>
                         <div class="cookie-input-row">
                             <input type="text" id="cookie-{{$source}}" placeholder="在此粘贴 Cookie..." aria-describedby="cookie-hint-{{$source}}">
                             {{ if eq $source "qq" }}
@@ -550,20 +646,25 @@
     </div>
 </div>
 
-<div id="appUpdateModal" class="modal-overlay" style="z-index: 1008;">
+<div id="appUpdateModal" class="modal-overlay" style="z-index: 10021;">
     <div class="modal app-update-modal">
         <div class="modal-header">
             <div>
                 <h3 id="appUpdateTitle">检查更新</h3>
                 <p id="appUpdateSummary" class="app-update-summary">正在读取 GitHub 版本信息</p>
             </div>
-            <div class="modal-close" onclick="closeUpdateModal()"><i class="fa-solid fa-xmark"></i></div>
+            <button type="button" class="modal-close" aria-label="关闭更新窗口" onclick="closeUpdateModal()"><i class="fa-solid fa-xmark"></i></button>
         </div>
         <div class="modal-body">
-            <span id="updateCheckStatus" class="setting-inline-status"></span>
+            <span id="updateCheckStatus" class="setting-inline-status" role="status"></span>
+            <details class="release-details" id="release-details" hidden>
+                <summary>本次更新内容</summary>
+                <div></div>
+            </details>
             <div class="update-modal-actions">
-                <button type="button" class="btn-pill btn-pill-dl" onclick="closeUpdateModal()">关闭</button>
+                <button type="button" id="appUpdateCloseBtn" class="btn-pill btn-pill-dl" onclick="closeUpdateModal()">关闭</button>
                 <button type="button" id="appUpdateOpenRepoBtn" class="btn-pill btn-pill-primary" onclick="openLatestUpdatePage('release')"><i class="fa-solid fa-arrow-up-right-from-square"></i> 打开发布页</button>
+                <button type="button" id="appUpdateInstallBtn" class="btn-pill btn-pill-primary" hidden onclick="installUpdateFromModal()"><i class="fa-solid fa-download"></i> 下载并安装</button>
             </div>
         </div>
     </div>
@@ -627,7 +728,7 @@
 <div id="addToCollectionModal" class="modal-overlay" style="z-index: 10010;">
     <div class="modal" style="max-width: 400px;">
         <div class="modal-header">
-            <h3>收藏到我的歌单</h3>
+            <h3>收藏到本地歌单</h3>
             <div class="modal-close" onclick="document.getElementById('addToCollectionModal').style.display='none'"><i class="fa-solid fa-xmark"></i></div>
         </div>
         <div class="modal-body">
@@ -661,14 +762,15 @@
                 <div class="utility-modal-toolbar queue-toolbar">
                     <div class="queue-filter">
                         <label for="download-queue-filter">显示任务</label>
-                        <select id="download-queue-filter" onchange="downloadQueueFilter=this.value;loadDownloadQueue(1)"><option value="">全部</option><option value="active">等待与下载中</option><option value="success">成功</option><option value="skipped">跳过</option><option value="failed">失败</option><option value="canceled">已取消</option></select>
+                        <select id="download-queue-filter" onchange="downloadQueueFilter=this.value;loadDownloadQueue(1)"><option value="">全部</option><option value="active">等待与下载中</option><option value="success">成功</option><option value="skipped">跳过</option><option value="failed">失败</option><option value="canceled">已取消</option><option value="sync">WebDAV 待补传</option></select>
                     </div>
                     <div class="utility-modal-actions queue-toolbar-actions">
+                        <button type="button" class="btn-pill btn-pill-dl" id="retry-sync-all" hidden onclick="downloadQueueAction('all','sync')">全部补传</button>
                         <button type="button" class="btn-pill queue-refresh" onclick="loadDownloadQueue()"><i class="fa-solid fa-rotate-right" aria-hidden="true"></i> 刷新</button>
                         <button type="button" class="btn-pill btn-pill-danger" onclick="clearDownloadQueue()"><i class="fa-solid fa-trash-can" aria-hidden="true"></i> 清空任务</button>
                     </div>
                 </div>
-                <p class="queue-note">关闭此面板不会停止下载。重启应用后自动恢复等待任务；此处显示任务状态和总体进度。</p>
+                <p class="queue-note">可在「下载与同步」中关闭专辑下载的 M3U8 导出。双写同步失败时，选择「WebDAV 待补传」即可批量补传。</p>
                 <p id="download-queue-error" role="status"></p>
                 <div id="download-queue-list" class="utility-modal-list"></div>
                 <nav id="download-queue-pagination" class="utility-modal-pagination" aria-label="下载队列分页"></nav>
@@ -710,6 +812,29 @@
             </div>
             <div id="playback-history-list" class="utility-modal-list playback-history-list"></div>
             <nav id="playback-history-pagination" class="utility-modal-pagination" aria-label="播放历史分页"></nav>
+        </div>
+    </div>
+</div>
+
+<!-- 敏感操作二次密码确认 -->
+<div id="passwordConfirmModal" class="modal-overlay" style="z-index: 1100;">
+    <div class="modal app-update-modal">
+        <div class="modal-header">
+            <div>
+                <h3 id="pwdConfirmTitle">请输入管理员密码</h3>
+                <p id="pwdConfirmDesc" class="app-update-summary">此操作需要再次验证身份</p>
+            </div>
+            <div class="modal-close" onclick="closePasswordConfirm()"><i class="fa-solid fa-xmark"></i></div>
+        </div>
+        <div class="modal-body">
+            <label class="auth-field">
+                <span>管理员密码</span>
+                <input type="password" id="pwdConfirmInput" autocomplete="current-password" placeholder="请输入管理员密码">
+            </label>
+            <p id="pwdConfirmError" class="error-msg auth-error" style="display: none;"></p>
+            <button type="button" class="search-btn auth-submit" onclick="submitPasswordConfirm()">
+                <i class="fa-solid fa-check"></i> 确认
+            </button>
         </div>
     </div>
 </div>

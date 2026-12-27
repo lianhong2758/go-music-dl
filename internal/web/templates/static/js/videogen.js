@@ -779,7 +779,7 @@
     // =================================================================
     // 网页主播放界面
     // =================================================================
-    const lyricTimeRe = /\[(\d+):(\d+)\.(\d{1,3})\]/g;
+    const lyricTimeRe = /\[(\d+):(\d+)(?:[.:](\d{1,3}))?\]/g;
     const fallbackLineDuration = 1200;
 
     function escapeHTML(value) {
@@ -811,6 +811,7 @@
     }
 
     function parseLyricLine(line) {
+        line = line.replace(/<(\d+:\d+(?:[.:]\d{1,3})?)>/g, "[$1]");
         lyricTimeRe.lastIndex = 0;
         const matches = Array.from(String(line || '').matchAll(lyricTimeRe));
         if (matches.length === 0) return null;
@@ -1537,6 +1538,9 @@
       },
 
       prepareAudioRouting: function(options = {}) {
+          // Once connected to Web Audio, the main player cannot switch back
+          // to direct output on lock. Guard all entry points before binding.
+          if (typeof useIOSMediaPlayback !== "undefined" && useIOSMediaPlayback) return false;
           if (!window.ap || !window.ap.audio) return false;
           const AudioContextClass = window.AudioContext || window.webkitAudioContext;
           if (!AudioContextClass) return false;
@@ -1769,7 +1773,7 @@
       },
     };
 
-    document.addEventListener('visibilitychange', () => {
+    globalThis.document?.addEventListener('visibilitychange', () => {
         if (!document.body.classList.contains('vg-open')) return;
         const view = window.VideoGen;
         if (document.hidden) view.stopLyricsLoop();

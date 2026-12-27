@@ -32,7 +32,7 @@ func prepareOpenDownloadDirectory(configured string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("resolve download directory: %w", err)
 	}
-	if err := os.MkdirAll(absolute, 0o755); err != nil {
+	if err := os.MkdirAll(absolute, core.DownloadDirMode()); err != nil {
 		return "", fmt.Errorf("create download directory: %w", err)
 	}
 	info, err := os.Stat(absolute)
@@ -289,7 +289,53 @@ func openDownloadDirectoryHandler(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
-	if err := openDownloadDirectory(target); err != nil {
+	respondDownloadLocation(c, target, openDownloadDirectory)
+}
+
+func iosFilesLocation(documents, target string) (string, error) {
+	rel, err := filepath.Rel(documents, target)
+	if err != nil || !filepath.IsLocal(rel) || rel == "." {
+		return "", errDownloadPathOutsideRoot
+	}
+	return "文件 → 浏览 → 我的 iPhone/iPad → MusicDL → " + strings.ReplaceAll(filepath.ToSlash(rel), "/", " → "), nil
+}
+
+// RegisterMobileDirectoryOpener is called by the native host before serving requests.
+func RegisterMobileDirectoryOpener(open func(string) bool) {
+	mobileDirectoryOpener = open
+}
+
+var mobileDirectoryOpener func(string) bool
+
+func respondDownloadLocation(c *gin.Context, target string, launch func(string) error) {
+	if runtime.GOOS == "ios" || runtime.GOOS == "android" {
+		location := target
+		if runtime.GOOS == "ios" {
+			documents, err := os.Getwd()
+			if err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+				return
+			}
+			location, err = iosFilesLocation(documents, target)
+			if err != nil {
+				writeRevealDownloadFileError(c, err)
+				return
+			}
+		}
+		info, err := os.Stat(target)
+		if err != nil {
+			writeRevealDownloadFileError(c, err)
+			return
+		}
+		dir := target
+		if !info.IsDir() {
+			dir = filepath.Dir(target)
+		}
+		opened := mobileDirectoryOpener != nil && mobileDirectoryOpener(dir)
+		c.JSON(http.StatusOK, gin.H{"status": "ok", "opened": opened, "path": location})
+		return
+	}
+	if err := launch(target); err != nil {
 		c.JSON(http.StatusNotImplemented, gin.H{"error": err.Error()})
 		return
 	}
@@ -321,11 +367,7 @@ func revealQueuedDownloadFile(c *gin.Context, queue *core.DownloadQueue, id uint
 		writeRevealDownloadFileError(c, err)
 		return
 	}
-	if err := openDownloadFile(target); err != nil {
-		c.JSON(http.StatusNotImplemented, gin.H{"error": err.Error()})
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"status": "ok", "path": target})
+	respondDownloadLocation(c, target, openDownloadFile)
 }
 
 func revealDownloadRecordFile(c *gin.Context) {
@@ -364,11 +406,7 @@ func revealDownloadRecordFile(c *gin.Context) {
 		writeRevealDownloadFileError(c, err)
 		return
 	}
-	if err := openDownloadFile(target); err != nil {
-		c.JSON(http.StatusNotImplemented, gin.H{"error": err.Error()})
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"status": "ok", "path": target})
+	respondDownloadLocation(c, target, openDownloadFile)
 }
 
 func writeRevealDownloadFileError(c *gin.Context, err error) {

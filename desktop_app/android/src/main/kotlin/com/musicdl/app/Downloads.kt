@@ -36,8 +36,8 @@ internal class Downloads(private val activity: MainActivity) {
             appendLine(if (installed) "FFmpeg / FFprobe：已内置" else "未内置 FFmpeg，元数据写入可能不可用。")
             appendLine("共享目录：" + if (shared) "已授权" else "未授权")
             appendLine()
-            appendLine("默认本地目录 data/downloads 位于应用私有空间，无需授权，卸载时会删除。浏览器下载可直接选择保存位置。")
-            append("\n仅在需要直接读写 /sdcard/Music 等共享路径时授权，再在网页设置中选择目录并保存。")
+            appendLine("默认下载目录为共享存储中的 Music/MusicDL，需要文件访问权限。浏览器下载可直接选择保存位置。")
+            append("\n授权后可在网页设置中选择其他共享目录并保存。")
             if (Build.VERSION.SDK_INT >= 30) append("此授权允许访问所有文件。")
         }
         val dialog = AlertDialog.Builder(activity).setTitle("Android 下载设置").setMessage(info)
