@@ -151,10 +151,6 @@ func saveSongToFileWithTemplate(song *model.Song, outDir string, withCover bool,
 	return saveDownloadedSongToFileWithLyricSidecar(result, outDir, exportLyrics)
 }
 
-func saveDownloadedSongToFile(result *DownloadedSong, outDir string) (*DownloadedSong, error) {
-	return saveDownloadedSongToFileWithLyricSidecar(result, outDir, GetWebSettings().DownloadLyricsToLocal)
-}
-
 func saveDownloadedSongToFileWithLyricSidecar(result *DownloadedSong, outDir string, exportLyrics bool) (*DownloadedSong, error) {
 	if result == nil {
 		return nil, errors.New("download result is nil")
